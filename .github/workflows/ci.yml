@@ -102,7 +102,25 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends \
             libpng-dev libegl1-mesa-dev libgl1-mesa-dev libgl1-mesa-dri \
-            mesa-vulkan-drivers libvulkan1 python3-pip
+            mesa-vulkan-drivers libvulkan1 vulkan-tools python3-pip
+
+      - name: Detect GPU and configure backend
+        id: gpu
+        run: |
+          # Prefer real GPU (Vulkan) when available; fall back to llvmpipe software
+          # rendering on GPU-less GitHub-hosted runners. Self-hosted runners with a
+          # physical GPU will use hardware acceleration automatically.
+          if [ -c /dev/dri/card0 ] || vulkaninfo --summary 2>/dev/null | grep -qE 'deviceName|GPU'; then
+            echo "GPU detected; using Vulkan backend for hardware acceleration"
+            echo "RUSTGL_BACKEND=vulkan" >> "$GITHUB_ENV"
+            echo "USE_LLVMPIPE=0" >> "$GITHUB_ENV"
+          else
+            echo "No GPU detected; using llvmpipe software rendering"
+            echo "RUSTGL_BACKEND=gl" >> "$GITHUB_ENV"
+            echo "LIBGL_ALWAYS_SOFTWARE=1" >> "$GITHUB_ENV"
+            echo "MESA_LOADER_DRIVER_OVERRIDE=llvmpipe" >> "$GITHUB_ENV"
+            echo "USE_LLVMPIPE=1" >> "$GITHUB_ENV"
+          fi
 
       - name: Prepare fixture
         env:
@@ -120,13 +138,9 @@ jobs:
       - name: Replay (snapshot at target call)
         env:
           FIXTURE: ${{ matrix.fixture }}
-          # GitHub runners have no GPU. Force wgpu's OpenGL backend backed by llvmpipe
-          # so we get a real desktop GL 4.x context for headless trace replay. This is
-          # wgpu's backend choice only; the renderer itself implements the full GL API
-          # (no GL/EGL passthrough).
-          RUSTGL_BACKEND: gl
-          LIBGL_ALWAYS_SOFTWARE: "1"
-          MESA_LOADER_DRIVER_OVERRIDE: llvmpipe
+          # wgpu backend choice only — the renderer implements the full GL API itself,
+          # no GL/EGL passthrough. GPU acceleration is used when a physical GPU is
+          # present (self-hosted runners); llvmpipe software fallback otherwise.
         run: |
           ./bin/rust_renderer_trace_replay \
               --trace "traces/$FIXTURE/trace.trace" \
