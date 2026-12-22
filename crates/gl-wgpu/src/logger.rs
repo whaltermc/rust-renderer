@@ -1,4 +1,5 @@
-//! `log` backend: logcat on Android, stderr elsewhere.
+//! `log` backend: logcat AND stderr on Android (the launcher captures stderr into the
+//! game log, so renderer errors show up next to Minecraft's), stderr elsewhere.
 
 use std::sync::OnceLock;
 
@@ -20,6 +21,7 @@ impl log::Log for Logger {
         if r.level() > log::Level::Warn && (r.target().starts_with("wgpu") || r.target().starts_with("naga")) {
             return;
         }
+        let line = format!("[RustGL {}] {}", r.level(), r.args());
         #[cfg(target_os = "android")]
         if let Some(write) = self.write {
             let priority = match r.level() {
@@ -32,9 +34,10 @@ impl log::Log for Logger {
                 // SAFETY: both strings are NUL-terminated and live across the call.
                 unsafe { write(priority, c"RustGL".as_ptr(), msg.as_ptr()) };
             }
-            return;
         }
-        eprintln!("[RustGL {}] {}", r.level(), r.args());
+        // Also write to stderr: launchers capture the game's stderr into the client
+        // log (mclo.gs pastes), so renderer errors surface right next to Minecraft's.
+        eprintln!("{}", line);
     }
 
     fn flush(&self) {}

@@ -257,10 +257,16 @@ impl Frame {
         }
         while self.in_flight.len() > MAX_IN_FLIGHT {
             let oldest = self.in_flight.pop_front();
-            let _ = self.gpu.device.poll(wgpu::PollType::Wait {
+            // A bounded wait: an unbounded one hangs the whole game forever when a
+            // mobile driver loses the device or a submission stalls (seen on Mali).
+            let result = self.gpu.device.poll(wgpu::PollType::Wait {
                 submission_index: oldest,
-                timeout: None,
+                timeout: Some(std::time::Duration::from_secs(5)),
             });
+            if matches!(result, Err(wgpu::PollError::Timeout)) {
+                log::warn!("GPU submission did not complete within 5s; continuing");
+                break;
+            }
         }
         self.pending_bytes = 0;
         self.draws = 0;
@@ -270,7 +276,14 @@ impl Frame {
     /// Submits and waits until the GPU has finished.
     pub fn finish(&mut self) {
         self.submit();
-        let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        // Bounded wait: never freeze the game indefinitely on a lost device.
+        let result = self.gpu.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(10)),
+        });
+        if matches!(result, Err(wgpu::PollError::Timeout)) {
+            log::warn!("GPU did not idle within 10s; continuing");
+        }
         self.in_flight.clear();
     }
 

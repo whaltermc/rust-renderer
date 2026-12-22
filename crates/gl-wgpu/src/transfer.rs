@@ -807,10 +807,21 @@ fn read_texture(
     slice.map_async(wgpu::MapMode::Read, move |r| {
         let _ = sender.send(r);
     });
-    let _ = c.gpu.device.poll(wgpu::PollType::wait_indefinitely());
-    if !matches!(receiver.recv(), Ok(Ok(()))) {
-        log::error!("readback mapping failed");
-        return None;
+    // Bounded wait: an indefinite poll freezes the whole game if the driver
+    // loses the device mid-readback (seen on Mali).
+    let result = c.gpu.device.poll(wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: Some(std::time::Duration::from_secs(10)),
+    });
+    if matches!(result, Err(wgpu::PollError::Timeout)) {
+        log::warn!("readback did not complete within 10s");
+    }
+    match receiver.recv_timeout(std::time::Duration::from_secs(10)) {
+        Ok(Ok(())) => {}
+        _ => {
+            log::error!("readback mapping failed or timed out");
+            return None;
+        }
     }
     let mapped = slice.get_mapped_range().ok()?;
     let mut out = Vec::with_capacity((row * h * d) as usize);
