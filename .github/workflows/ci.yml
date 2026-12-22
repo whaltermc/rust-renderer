@@ -44,7 +44,7 @@ jobs:
         run: |
           # The renderer is a full wgpu implementation reporting desktop OpenGL 4.0.
           # It never forwards to system OpenGL; wgpu is only the backend.
-          test -n "$(strings target/release/librust_gl_wgpu.so | grep -m1 '4.0.0 RustGL')" \
+          test -n "$(strings target/release/librust_gl_wgpu.so | grep -m1 '4.6.0 RustGL')" \
             || { echo "::error::Renderer does not report OpenGL 4.0"; exit 1; }
 
       - name: Build trace replay tool

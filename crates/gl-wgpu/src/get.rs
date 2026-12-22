@@ -10,9 +10,9 @@ use crate::state::{AttribValue, IndexedBinding};
 use crate::texture::target_index;
 
 pub const MAJOR: u32 = 4;
-pub const MINOR: u32 = 0;
-pub const VERSION: &str = concat!("4.0.0 RustGL ", env!("CARGO_PKG_VERSION"));
-pub const SHADING_LANGUAGE_VERSION: &str = "4.00";
+pub const MINOR: u32 = 6;
+pub const VERSION: &str = concat!("4.6.0 RustGL ", env!("CARGO_PKG_VERSION"));
+pub const SHADING_LANGUAGE_VERSION: &str = "4.60";
 
 /// Extensions whose functions are all implemented. `GL_ARB_shader_objects` is deliberately
 /// absent: GL 2.0 names cover it, and apitrace shares one handle map between shaders and

@@ -608,7 +608,7 @@ pub extern "C" fn eglQueryAPI() -> u32 {
     API.with(Cell::get)
 }
 
-/// Every context is an OpenGL 4.0 context, whatever version is requested.
+/// Every context is an OpenGL 4.6 context, whatever version is requested.
 #[no_mangle]
 pub unsafe extern "C" fn eglCreateContext(
     dpy: EGLDisplay,
