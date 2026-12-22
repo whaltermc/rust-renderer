@@ -18,6 +18,9 @@ pub struct Gpu {
     /// Cache of wgpu shader modules keyed by SPIR-V content hash.
     /// Avoids re-creating (and re-validating) identical shader modules on relink.
     pub shader_module_cache: Mutex<FxHashMap<u64, wgpu::ShaderModule>>,
+    /// Cache of linked GLSL results keyed by source hash.
+    /// Avoids re-running the GLSL linker on identical shader sources.
+    pub linked_cache: Mutex<FxHashMap<u64, Arc<rustgl_glsl::Linked>>>,
 }
 
 impl Gpu {
@@ -126,6 +129,7 @@ fn create() -> Result<Gpu, String> {
         info,
         next_id: AtomicU64::new(1),
         shader_module_cache: Mutex::new(FxHashMap::default()),
+        linked_cache: Mutex::new(FxHashMap::default()),
     })
 }
 

@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::hash::Hasher;
+use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHasher};
 use rustgl_glsl::{Linked, LinkOptions, Stage, Uniform};
@@ -58,7 +59,7 @@ pub enum ShaderProgramObject {
 /// A linked program: modules, reflection, uniform storage and pipeline caches.
 pub struct Executable {
     pub serial: u64,
-    pub linked: Linked,
+    pub linked: Arc<Linked>,
     pub vs: wgpu::ShaderModule,
     pub fs: Option<wgpu::ShaderModule>,
     /// Contents of each default uniform block.
@@ -156,15 +157,40 @@ pub fn build(
         // wgpu needs a fragment stage whenever there are color attachments.
         sources.push((Stage::Fragment, "#version 330 core\nvoid main() {}\n"));
     }
-    let linked = rustgl_glsl::link(
-        &sources,
-        &LinkOptions {
-            attrib_bindings: attrib_bindings.to_vec(),
-            frag_bindings: frag_bindings.to_vec(),
-            clip_fix: true,
-            alpha_test: true,
-        },
-    )?;
+    // Hash sources + bindings for linked-cache lookup.
+    let mut hasher = FxHasher::default();
+    for (stage, source) in &sources {
+        hasher.write_u32(*stage as u32);
+        hasher.write(source.as_bytes());
+    }
+    for (name, binding) in attrib_bindings {
+        hasher.write(name.as_bytes());
+        hasher.write_u32(*binding);
+    }
+    for (name, binding, location) in frag_bindings {
+        hasher.write(name.as_bytes());
+        hasher.write_u32(*binding);
+        hasher.write_u32(*location);
+    }
+    let link_hash = hasher.finish();
+
+    // Return cached linked result if the same sources/bindings were linked before.
+    let linked = if let Some(cached) = gpu.linked_cache.lock().get(&link_hash) {
+        Arc::clone(cached)
+    } else {
+        let linked = rustgl_glsl::link(
+            &sources,
+            &LinkOptions {
+                attrib_bindings: attrib_bindings.to_vec(),
+                frag_bindings: frag_bindings.to_vec(),
+                clip_fix: true,
+                alpha_test: true,
+            },
+        )?;
+        let arc = Arc::new(linked);
+        gpu.linked_cache.lock().insert(link_hash, Arc::clone(&arc));
+        arc
+    };
     let mut vs = None;
     let mut fs = None;
     for (stage, words) in &linked.stages {
