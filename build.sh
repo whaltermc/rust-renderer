@@ -46,6 +46,14 @@ if command -v cargo-ndk >/dev/null 2>&1 && [ -n "${ANDROID_NDK_HOME:-}${ANDROID_
     done
 else
     # Termux (or any host that is already an Android target): build natively.
+    # The gradle build needs the aapt2 override (maven aapt2 is x86_64).
+    if [ -f gradle.properties ] && ! grep -q aapt2FromMavenOverride gradle.properties; then
+        cat >> gradle.properties <<'OVR'
+
+android.builder.sdkDownload=false
+android.aapt2FromMavenOverride=/data/data/com.termux/files/usr/bin/aapt2
+OVR
+    fi
     echo "cargo-ndk/NDK not found; building natively for the host target only"
     cargo build --release -p rustgl-wgpu
     case "$(rustc -vV | sed -n 's/^host: //p')" in

@@ -52,13 +52,17 @@ jobs:
           cmake -S tools/trace_replay -B build/trace-replay -DCMAKE_BUILD_TYPE=Release
           cmake --build build/trace-replay --target rust_renderer_trace_replay -j
 
+      - name: Stage binaries
+        run: |
+          mkdir -p dist
+          cp target/release/librust_gl.so dist/
+          cp build/trace-replay/rust_renderer_trace_replay dist/
+
       - name: Upload binaries
         uses: actions/upload-artifact@v4
         with:
           name: renderer-binaries
-          path: |
-            target/release/librust_gl.so
-            build/trace-replay/rust_renderer_trace_replay
+          path: dist/*
           if-no-files-found: error
 
   discover:

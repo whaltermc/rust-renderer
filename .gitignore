@@ -28,3 +28,6 @@ aar/src/main/jniLibs/**/*.so
 # Build artifacts
 build/
 cmake-build-*
+
+# Local gradle overrides (aapt2 path etc.)
+/gradle.properties

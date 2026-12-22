@@ -1,0 +1,5 @@
+# Termux on-device builds: AGP must use Termux's native aapt2 (the maven one is
+# x86_64) and must not try to auto-download SDK components. Desktop/CI builds
+# don't need this file.
+android.builder.sdkDownload=false
+android.aapt2FromMavenOverride=/data/data/com.termux/files/usr/bin/aapt2
