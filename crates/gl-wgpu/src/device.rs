@@ -3,6 +3,9 @@
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, OnceLock};
 
+use parking_lot::Mutex;
+use rustc_hash::FxHashMap;
+
 pub struct Gpu {
     pub instance: wgpu::Instance,
     pub adapter: wgpu::Adapter,
@@ -12,6 +15,9 @@ pub struct Gpu {
     pub limits: wgpu::Limits,
     pub info: wgpu::AdapterInfo,
     next_id: AtomicU64,
+    /// Cache of wgpu shader modules keyed by SPIR-V content hash.
+    /// Avoids re-creating (and re-validating) identical shader modules on relink.
+    pub shader_module_cache: Mutex<FxHashMap<u64, wgpu::ShaderModule>>,
 }
 
 impl Gpu {
@@ -119,6 +125,7 @@ fn create() -> Result<Gpu, String> {
         limits,
         info,
         next_id: AtomicU64::new(1),
+        shader_module_cache: Mutex::new(FxHashMap::default()),
     })
 }
 

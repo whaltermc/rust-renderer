@@ -1,8 +1,9 @@
 //! Shader and program objects, linking, and uniform state.
 
 use std::borrow::Cow;
+use std::hash::Hasher;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHasher};
 use rustgl_glsl::{Linked, LinkOptions, Stage, Uniform};
 
 use crate::buffer::next_version;
@@ -102,6 +103,18 @@ pub fn compile(shader: &mut Shader) {
 }
 
 fn module(gpu: &Gpu, words: &[u32], label: &str) -> Result<wgpu::ShaderModule, String> {
+    // Hash SPIR-V words for cache lookup.
+    let mut hasher = FxHasher::default();
+    for &w in words {
+        hasher.write_u32(w);
+    }
+    let hash = hasher.finish();
+
+    // Return cached module if we already created this exact SPIR-V.
+    if let Some(cached) = gpu.shader_module_cache.lock().get(&hash) {
+        return Ok(cached.clone());
+    }
+
     let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
     let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
@@ -109,7 +122,10 @@ fn module(gpu: &Gpu, words: &[u32], label: &str) -> Result<wgpu::ShaderModule, S
     });
     match block_on(scope.pop()) {
         Some(e) => Err(e.to_string()),
-        None => Ok(module),
+        None => {
+            gpu.shader_module_cache.lock().insert(hash, module.clone());
+            Ok(module)
+        }
     }
 }
 
