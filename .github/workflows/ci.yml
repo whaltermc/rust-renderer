@@ -104,7 +104,7 @@ jobs:
           echo "golden=$golden" >> "$GITHUB_ENV"
           base=$(basename "$golden" .png)
           echo "target=${base##*.}" >> "$GITHUB_ENV"
-          python3 -c 'import struct, sys; d = open(sys.argv[1], "rb").read(26); w, h = struct.unpack(">II", d[16:24]); print(f"w={w}"); print(f"h={h})".replace(")", ""))' "$golden" >> "$GITHUB_ENV"
+          python3 -c 'import struct, sys; d = open(sys.argv[1], "rb").read(26); w, h = struct.unpack(">II", d[16:24]); print(f"w={w}"); print(f"h={h}")' "$golden" >> "$GITHUB_ENV"
 
       - name: Replay (snapshot at target call)
         env:
