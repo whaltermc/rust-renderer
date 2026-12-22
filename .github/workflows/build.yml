@@ -88,16 +88,16 @@ jobs:
 
             # Bundle the C++ runtime: glslang links libc++ dynamically and the
             # linker namespace only sees the plugin's own jniLibs directory.
-            # Only install if the NDK ships it (path varies by NDK version).
-            if [ -f "$ANDROID_NDK_HOME/sources/cxx-stl/llvm-libc++/libs/$ABI/libc++_shared.so" ]; then
-              install -D \
-                "$ANDROID_NDK_HOME/sources/cxx-stl/llvm-libc++/libs/$ABI/libc++_shared.so" \
-                "app/src/main/jniLibs/$ABI/libc++_shared.so"
-              install -D \
-                "$ANDROID_NDK_HOME/sources/cxx-stl/llvm-libc++/libs/$ABI/libc++_shared.so" \
-                "aar/src/main/jniLibs/$ABI/libc++_shared.so"
+            # Path varies by NDK version: sources/ (<= r25) vs sysroot (r26+).
+            LIBCXX="$ANDROID_NDK_HOME/sources/cxx-stl/llvm-libc++/libs/$ABI/libc++_shared.so"
+            if [ ! -f "$LIBCXX" ]; then
+                LIBCXX=$(find "$ANDROID_NDK_HOME/toolchains" -name "libc++_shared.so" -path "*$ABI*" 2>/dev/null | head -1)
+            fi
+            if [ -f "$LIBCXX" ]; then
+              install -D "$LIBCXX" "app/src/main/jniLibs/$ABI/libc++_shared.so"
+              install -D "$LIBCXX" "aar/src/main/jniLibs/$ABI/libc++_shared.so"
             else
-              echo "warning: libc++_shared.so not found for $ABI; the renderer may fail to dlopen"
+              echo "::warning::libc++_shared.so not found for $ABI; the renderer may fail to dlopen"
             fi
           done
 
