@@ -88,12 +88,17 @@ jobs:
 
             # Bundle the C++ runtime: glslang links libc++ dynamically and the
             # linker namespace only sees the plugin's own jniLibs directory.
-            install -D \
-              "$ANDROID_NDK_HOME/sources/cxx-stl/llvm-libc++/libs/$ABI/libc++_shared.so" \
-              "app/src/main/jniLibs/$ABI/libc++_shared.so"
-            install -D \
-              "$ANDROID_NDK_HOME/sources/cxx-stl/llvm-libc++/libs/$ABI/libc++_shared.so" \
-              "aar/src/main/jniLibs/$ABI/libc++_shared.so"
+            # Only install if the NDK ships it (path varies by NDK version).
+            if [ -f "$ANDROID_NDK_HOME/sources/cxx-stl/llvm-libc++/libs/$ABI/libc++_shared.so" ]; then
+              install -D \
+                "$ANDROID_NDK_HOME/sources/cxx-stl/llvm-libc++/libs/$ABI/libc++_shared.so" \
+                "app/src/main/jniLibs/$ABI/libc++_shared.so"
+              install -D \
+                "$ANDROID_NDK_HOME/sources/cxx-stl/llvm-libc++/libs/$ABI/libc++_shared.so" \
+                "aar/src/main/jniLibs/$ABI/libc++_shared.so"
+            else
+              echo "warning: libc++_shared.so not found for $ABI; the renderer may fail to dlopen"
+            fi
           done
 
       - name: Set up Gradle

@@ -67,9 +67,14 @@ jobs:
             aar/src/main/jniLibs/arm64-v8a/librust_gl.so
           # Bundle the C++ runtime: glslang links libc++ dynamically and the
           # launcher's dlopen namespace only sees the plugin's jniLibs dir.
-          install -D \
-            "$ANDROID_NDK_HOME/sources/cxx-stl/llvm-libc++/libs/arm64-v8a/libc++_shared.so" \
-            aar/src/main/jniLibs/arm64-v8a/libc++_shared.so
+          # Only install if the NDK ships it (path varies by NDK version).
+          if [ -f "$ANDROID_NDK_HOME/sources/cxx-stl/llvm-libc++/libs/arm64-v8a/libc++_shared.so" ]; then
+            install -D \
+              "$ANDROID_NDK_HOME/sources/cxx-stl/llvm-libc++/libs/arm64-v8a/libc++_shared.so" \
+              aar/src/main/jniLibs/arm64-v8a/libc++_shared.so
+          else
+            echo "warning: libc++_shared.so not found for arm64-v8a; the renderer may fail to dlopen"
+          fi
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v5
