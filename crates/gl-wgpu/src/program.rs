@@ -91,13 +91,27 @@ pub fn shader_stage(kind: u32) -> Option<Stage> {
     })
 }
 
-pub fn compile(shader: &mut Shader) {
+pub fn compile(gpu: &Gpu, shader: &mut Shader) {
     let Some(stage) = shader_stage(shader.kind) else {
         return;
     };
+    // Hash (stage, source) for cache lookup.
+    let mut hasher = FxHasher::default();
+    hasher.write_u32(stage as u32);
+    hasher.write(shader.source.as_bytes());
+    let hash = hasher.finish();
+
+    // Return cached result if this exact source was compiled before.
+    if let Some((ok, log)) = gpu.compile_cache.lock().get(&hash) {
+        shader.compiled = *ok;
+        shader.log = log.clone();
+        return;
+    }
+
     let (ok, log) = rustgl_glsl::check(stage, &shader.source);
     shader.compiled = ok;
-    shader.log = log;
+    shader.log = log.clone();
+    gpu.compile_cache.lock().insert(hash, (ok, log));
     if !ok {
         log::warn!("shader compile failed:\n{}", shader.log);
     }

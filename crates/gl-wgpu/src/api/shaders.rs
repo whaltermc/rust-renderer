@@ -99,7 +99,8 @@ pub unsafe extern "C" fn glShaderSource(shader: u32, count: i32, strings: *const
 pub extern "C" fn glCompileShader(shader: u32) {
     with(|c, s| {
         if let Some(sh) = shader_of(c, s, shader) {
-            program::compile(sh);
+            let gpu = c.gpu.clone();
+            program::compile(&gpu, sh);
         }
     });
 }

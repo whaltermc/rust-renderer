@@ -21,6 +21,9 @@ pub struct Gpu {
     /// Cache of linked GLSL results keyed by source hash.
     /// Avoids re-running the GLSL linker on identical shader sources.
     pub linked_cache: Mutex<FxHashMap<u64, Arc<rustgl_glsl::Linked>>>,
+    /// Cache of GLSL compile results keyed by (stage, source) hash.
+    /// Avoids re-running rustgl_glsl::check on identical shader sources.
+    pub compile_cache: Mutex<FxHashMap<u64, (bool, String)>>,
 }
 
 impl Gpu {
@@ -130,6 +133,7 @@ fn create() -> Result<Gpu, String> {
         next_id: AtomicU64::new(1),
         shader_module_cache: Mutex::new(FxHashMap::default()),
         linked_cache: Mutex::new(FxHashMap::default()),
+        compile_cache: Mutex::new(FxHashMap::default()),
     })
 }
 
