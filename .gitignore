@@ -1,0 +1,30 @@
+# Rust build output
+/target/
+
+# Gradle / Android
+.gradle/
+app/build/
+aar/build/
+local.properties
+*.apk
+*.aab
+
+# Native library installed into jniLibs by build.sh.
+# The .gitkeep in that directory stays tracked.
+app/src/main/jniLibs/**/*.so
+aar/src/main/jniLibs/**/*.so
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+
+# Editor and tool noise
+*.rs.bk
+*.log
+
+# Test report output
+/target/reports/
+
+# Build artifacts
+build/
+cmake-build-*

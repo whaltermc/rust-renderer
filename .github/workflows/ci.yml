@@ -1,0 +1,179 @@
+name: Renderer CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build renderer + replay tool
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends \
+            cmake libpng-dev libgles-dev mesa-vulkan-drivers
+
+      - name: Test GLSL front end
+        run: cargo test -p rustgl-glsl
+
+      - name: Build renderer (host)
+        run: |
+          cargo build --release -p rustgl-wgpu
+          cp target/release/librust_gl_wgpu.so target/release/librust_gl.so
+
+      - name: Build trace replay tool
+        run: |
+          cmake -S tools/trace_replay -B build/trace-replay -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/trace-replay --target rust_renderer_trace_replay -j
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: renderer-binaries
+          path: |
+            target/release/librust_gl.so
+            build/trace-replay/rust_renderer_trace_replay
+          if-no-files-found: error
+
+  discover:
+    name: Discover fixtures
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.list.outputs.matrix }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: List fixtures
+        id: list
+        run: |
+          names=$(ls tools/trace_replay/fixtures/*.tgz | xargs -n1 basename -s .tgz | jq -R -s -c 'split("\n")[:-1]')
+          echo "matrix={\"fixture\":$names}" >> "$GITHUB_OUTPUT"
+
+  retrace:
+    name: Retrace ${{ matrix.fixture }}
+    needs: [build, discover]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.discover.outputs.matrix) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Download binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: renderer-binaries
+          path: bin
+
+      - name: Install runtime dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends \
+            libpng-dev mesa-vulkan-drivers
+
+      - name: Prepare fixture
+        env:
+          FIXTURE: ${{ matrix.fixture }}
+        run: |
+          chmod +x bin/rust_renderer_trace_replay bin/librust_gl.so
+          mkdir -p out traces
+          tar -xzf "tools/trace_replay/fixtures/$FIXTURE.tgz" -C traces
+          golden=$(ls tools/trace_replay/fixtures/"$FIXTURE".*.png | grep -E '\.[0-9]+\.png$' | head -1)
+          echo "golden=$golden" >> "$GITHUB_ENV"
+          base=$(basename "$golden" .png)
+          echo "target=${base##*.}" >> "$GITHUB_ENV"
+          python3 -c 'import struct, sys; d = open(sys.argv[1], "rb").read(26); w, h = struct.unpack(">II", d[16:24]); print(f"w={w}"); print(f"h={h})".replace(")", ""))' "$golden" >> "$GITHUB_ENV"
+
+      - name: Replay (snapshot at target call)
+        env:
+          FIXTURE: ${{ matrix.fixture }}
+        run: |
+          ./bin/rust_renderer_trace_replay \
+              --trace "traces/$FIXTURE/trace.trace" \
+              --golden "$golden" --target-call "$target" \
+              --width "$w" --height "$h" \
+              --renderer-library bin/librust_gl.so \
+              --output out &
+          pid=$!
+          for i in $(seq 1 540); do
+              kill -0 "$pid" 2>/dev/null || break
+              ls out/actual.*.png >/dev/null 2>&1 && break
+              sleep 10
+          done
+          sleep 3
+          kill "$pid" 2>/dev/null || true
+          wait "$pid" 2>/dev/null || true
+          ls out/actual.*.png
+
+      - name: Score SSIM
+        env:
+          FIXTURE: ${{ matrix.fixture }}
+        run: |
+          pip install --quiet pillow
+          python3 tools/trace_replay/ssim_ci.py \
+            "$(ls out/actual.*.png | head -1)" "$golden" "$FIXTURE" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: retrace-${{ matrix.fixture }}
+          path: |
+            out/SSIM.txt
+            out/actual.*.png
+          if-no-files-found: warn
+
+  report:
+    name: SSIM report
+    needs: [retrace]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Collect results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: "retrace-*"
+          merge-multiple: true
+          path: results
+
+      - name: Write SSIM summary
+        run: |
+          echo "## Trace replay SSIM report" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Trace | SSIM | Verdict |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          fail=0
+          for f in results/*/SSIM.txt; do
+              name=$(basename "$(dirname "$f")")
+              s=$(cat "$f")
+              if [ "$s" = "SIZE-MISMATCH" ] || [ "$s" = "TIMEOUT" ]; then
+                  echo "| $name | $s | ❌ |" >> "$GITHUB_STEP_SUMMARY"
+                  fail=1
+              else
+                  ok=$(python3 -c "print('✅ pass' if float('$s') >= 0.99 else '❌ fail')")
+                  [ "$ok" = "❌ fail" ] && fail=1
+                  echo "| $name | $s | $ok |" >> "$GITHUB_STEP_SUMMARY"
+              fi
+          done
+          exit $fail

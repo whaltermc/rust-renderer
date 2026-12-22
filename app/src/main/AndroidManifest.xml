@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application
+        android:label="RustGL"
+        android:extractNativeLibs="true">
+
+        <!-- REQUIRED: ZalithLauncher2 discovers plugins by querying ACTION_MAIN activities -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- V2 renderer config (JSON written by the DSL into @string/config) -->
+        <meta-data
+            android:name="fclPlugin_V2"
+            android:resource="@string/config" />
+
+        <!-- Optional: legacy marker so older FCL/ZL code paths can see the package -->
+        <meta-data
+            android:name="fclPlugin"
+            android:value="true" />
+
+        <!-- Legacy renderer-plugin entries (filled from manifestPlaceholders) -->
+        <meta-data
+            android:name="des"
+            android:value="${des}" />
+        <meta-data
+            android:name="renderer"
+            android:value="${renderer}" />
+        <meta-data
+            android:name="boatEnv"
+            android:value="${boatEnv}" />
+        <meta-data
+            android:name="pojavEnv"
+            android:value="${pojavEnv}" />
+        <meta-data
+            android:name="minMCVer"
+            android:value="${minMCVer}" />
+        <meta-data
+            android:name="maxMCVer"
+            android:value="${maxMCVer}" />
+
+    </application>
+
+</manifest>

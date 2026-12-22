@@ -1,0 +1,21 @@
+[package]
+name = "rustgl-wgpu"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+description = "OpenGL 4.0 and EGL implemented on wgpu (Vulkan, GLES fallback) for Android launchers"
+
+[lib]
+# The launcher loads the renderer as `librust_gl.so`; the packaging step
+# (build.sh / CI) renames this library to that name.
+name = "rust_gl_wgpu"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rustgl-glsl = { path = "../glsl" }
+wgpu = { version = "31", default-features = false, features = ["std", "vulkan", "gles", "wgsl", "spirv"] }
+log = "0.4"
+libloading = "0.8"
+raw-window-handle = "0.6"
+parking_lot = "0.12"
+rustc-hash = "2"

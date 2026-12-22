@@ -1,0 +1,15 @@
+[package]
+name = "rustgl-glsl"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+description = "Desktop GLSL to SPIR-V for the RustGL wgpu renderer (glslang based)"
+
+[dependencies]
+
+[build-dependencies]
+cc = { version = "1.0", features = ["parallel"] }
+
+[dev-dependencies]
+# The GLES fallback translates the linked SPIR-V with naga, so the tests check naga accepts it.
+naga = { version = "31", features = ["spv-in"] }
