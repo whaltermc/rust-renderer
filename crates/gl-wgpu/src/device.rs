@@ -65,7 +65,10 @@ fn backends() -> wgpu::Backends {
     match std::env::var("RUSTGL_BACKEND").unwrap_or_default().to_ascii_lowercase().as_str() {
         "vulkan" | "vk" => wgpu::Backends::VULKAN,
         "gles" | "gl" => wgpu::Backends::GL,
-        _ => wgpu::Backends::VULKAN | wgpu::Backends::GL,
+        // Default to GLES only: most mobile GPUs (Mali, Adreno) don't support
+        // Vulkan 1.2 / required extensions. Vulkan can be opted into with
+        // RUSTGL_BACKEND=vulkan on devices that support it.
+        _ => wgpu::Backends::GL,
     }
 }
 
