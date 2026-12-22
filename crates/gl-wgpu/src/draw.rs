@@ -11,6 +11,7 @@ use crate::consts as gl;
 use crate::context::{Context, Shared};
 use crate::device::Gpu;
 use crate::framebuffer::{self, Targets};
+use crate::pass::BUFFER_USAGES;
 use crate::indices;
 use crate::program::{Executable, ShaderProgramObject};
 use crate::state::{Blend, State, Stencil};
@@ -95,6 +96,13 @@ pub struct DrawCaches {
     dummies: FxHashMap<(wgpu::TextureViewDimension, SampleKind, bool), wgpu::TextureView>,
     /// Highest index of element buffer ranges: (version, offset, count, type, restart).
     ranges: FxHashMap<(u64, usize, u32, u32, Option<u32>), Option<u32>>,
+    /// Cached converted vertex stream uploads: hash of source identity →
+    /// (per-stream (buffer, offset, size), per-stream needed sizes).
+    /// Avoids re-converting client/non-direct vertex attributes on every draw when the
+    /// source data hasn't changed (common for static geometry drawn every frame).
+    /// Buffers are dedicated (created via device.create_buffer) so they persist across
+    /// frames; they are updated only when the source hash changes.
+    converted_streams: FxHashMap<u64, (Vec<(wgpu::Buffer, u64, u64)>, Vec<u64>)>,
     atomics: Option<wgpu::Buffer>,
     frame: u64,
 }
@@ -107,6 +115,7 @@ impl DrawCaches {
             samplers: Default::default(),
             dummies: Default::default(),
             ranges: Default::default(),
+            converted_streams: Default::default(),
             atomics: None,
             frame: 0,
         }
@@ -124,6 +133,8 @@ impl DrawCaches {
         if self.samplers.len() > 1000 {
             self.samplers.clear();
         }
+        // Converted stream buffers are dedicated and persist across frames; they are
+        // updated only when the source data hash changes.
     }
 
     /// Releases references to textures (after deletions).
@@ -1725,6 +1736,73 @@ fn read_source<'a>(s: &'a Shared, a: &ArraySource, element: usize) -> &'a [u8] {
     }
 }
 
+/// Hash a stream's source identity into `hasher` so the converted-stream cache can
+/// detect when source data has changed.
+fn hash_stream_source(hasher: &mut FxHasher, stream: &Stream, s: &Shared) {
+    match &stream.source {
+        StreamSource::Buffer { name, base } => {
+            hasher.write_u32(*name);
+            hasher.write_usize(*base);
+            if let Some(buf) = s.buffers.get(*name) {
+                hasher.write_u64(buf.version);
+            } else {
+                hasher.write_u64(0);
+            }
+        }
+        StreamSource::Client { base, span } => {
+            hasher.write_usize(*base);
+            hasher.write_u32(*span);
+        }
+        StreamSource::Converted { attributes } => {
+            for (a, kind) in attributes {
+                hasher.write_u32(a.format.size);
+                hasher.write_u32(a.format.ty);
+                hasher.write_u8(a.format.normalized as u8);
+                hasher.write_u8(a.format.integer as u8);
+                hasher.write_u8(match *kind {
+                    vertex::InputKind::Float => 0,
+                    vertex::InputKind::Sint => 1,
+                    vertex::InputKind::Uint => 2,
+                });
+                hasher.write_u32(a.buffer);
+                hasher.write_usize(a.address);
+                hasher.write_u32(a.stride);
+                hasher.write_u32(a.divisor);
+                if let Some(buf) = s.buffers.get(a.buffer) {
+                    hasher.write_u64(buf.version);
+                }
+            }
+        }
+        StreamSource::Constant(_) => {
+            hasher.write_u8(1); // constant data never changes
+        }
+    }
+    hasher.write_u64(stream.layout.stride);
+    hasher.write_u32(stream.divisor);
+    hasher.write_u64(stream.end);
+}
+
+/// Create a dedicated GPU buffer for `data`, returning `(buffer, offset, size)`.
+/// The buffer persists across frames; contents are written once and reused on cache hits.
+fn dedicate_buffer(
+    c: &mut Context,
+    data: &[u8],
+    min_size: u64,
+) -> Result<(wgpu::Buffer, u64, u64), u32> {
+    let device = &c.gpu.device;
+    let queue = &c.gpu.queue;
+    let size = min_size.max(data.len() as u64);
+
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("converted vertex stream"),
+        size,
+        usage: BUFFER_USAGES,
+        mapped_at_creation: false,
+    });
+    queue.write_buffer(&buffer, 0, data);
+    Ok((buffer, 0, size))
+}
+
 fn realize_streams(
     c: &mut Context,
     s: &mut Shared,
@@ -1732,15 +1810,46 @@ fn realize_streams(
     plan: &Plan,
     instances: u32,
 ) -> Result<Vec<(wgpu::Buffer, u64, u64)>, u32> {
-    let mut out = Vec::with_capacity(streams.len());
+    // Compute source hash for cache lookup
+    let mut hasher = FxHasher::default();
     for stream in streams {
+        hash_stream_source(&mut hasher, stream, s);
+    }
+    let cache_key = hasher.finish();
+
+    // Check cache: if all streams are cached and buffers are large enough, reuse.
+    let elements_per_stream: Vec<u64> = streams
+        .iter()
+        .map(|stream| {
+            if stream.divisor != 0 {
+                instances.div_ceil(stream.divisor) as u64
+            } else {
+                plan.max_vertex as u64 + 1
+            }
+        })
+        .collect();
+    let needed_sizes: Vec<u64> = streams
+        .iter()
+        .zip(&elements_per_stream)
+        .map(|(stream, elements)| {
+            (elements - 1) * stream.layout.stride + stream.end
+        })
+        .collect();
+
+    if let Some((cached_buffers, _cached_sizes)) = c.caches.converted_streams.get(&cache_key) {
+        if cached_buffers.len() == streams.len()
+            && cached_buffers
+                .iter()
+                .zip(needed_sizes.iter())
+                .all(|((_, _, cached_size), needed)| cached_size >= needed)
+        {
+            return Ok(cached_buffers.clone());
+        }
+    }
+
+    let mut out = Vec::with_capacity(streams.len());
+    for (stream, elements) in streams.iter().zip(&elements_per_stream) {
         let stride = stream.layout.stride;
-        // Elements this stream must provide.
-        let elements = if stream.divisor != 0 {
-            instances.div_ceil(stream.divisor) as u64
-        } else {
-            plan.max_vertex as u64 + 1
-        };
         let bound = match &stream.source {
             StreamSource::Buffer { name, base } => {
                 let buffer = s.buffers.get_mut(*name).ok_or(gl::INVALID_OPERATION)?;
@@ -1767,13 +1876,11 @@ fn realize_streams(
                 let length = ((elements - 1) * stride + *span as u64) as usize;
                 // SAFETY: GL requires client arrays to cover every referenced vertex.
                 let data = unsafe { std::slice::from_raw_parts(*base as *const u8, length) };
-                let size = ((elements * stride.max(*span as u64)) + 16 + 3) & !3;
-                let (buffer, offset) = c.frame.upload_padded(data, size);
-                (buffer, offset, size)
+                dedicate_buffer(c, data, 0)?
             }
             StreamSource::Converted { attributes } => {
                 let mut data = Vec::with_capacity((elements * stride) as usize);
-                for element in 0..elements as usize {
+                for element in 0..*elements as usize {
                     for (a, kind) in attributes {
                         // Instance rates above 1 are expanded to one element per instance.
                         let index = element / a.divisor.max(1) as usize;
@@ -1781,17 +1888,20 @@ fn realize_streams(
                         vertex::convert_element(src, &a.format, *kind, &mut data);
                     }
                 }
-                let size = (data.len() as u64 + 3) & !3;
-                let (buffer, offset) = c.frame.upload(&data);
-                (buffer, offset, size.max(4))
+                let needed = (elements - 1) * stride + stream.end;
+                dedicate_buffer(c, &data, needed)?
             }
             StreamSource::Constant(data) => {
                 let data = data.repeat(instances as usize);
-                let (buffer, offset) = c.frame.upload(&data);
-                (buffer, offset, data.len() as u64)
+                dedicate_buffer(c, &data, 0)?
             }
         };
         out.push(bound);
     }
+
+    // Store in cache for reuse next frame
+    let sizes: Vec<u64> = out.iter().map(|(_, _, s)| *s).collect();
+    c.caches.converted_streams.insert(cache_key, (out.clone(), sizes));
+
     Ok(out)
 }
