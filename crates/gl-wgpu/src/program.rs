@@ -60,8 +60,9 @@ pub enum ShaderProgramObject {
 pub struct Executable {
     pub serial: u64,
     pub linked: Arc<Linked>,
-    pub vs: wgpu::ShaderModule,
+    pub vs: Option<wgpu::ShaderModule>,
     pub fs: Option<wgpu::ShaderModule>,
+    pub cs: Option<wgpu::ShaderModule>,
     /// Contents of each default uniform block.
     pub uniform_data: Vec<Vec<u8>>,
     pub uniform_version: u64,
@@ -77,6 +78,8 @@ pub struct Executable {
     pub layouts: FxHashMap<u64, Layouts>,
     /// `None` records a pipeline that failed to build.
     pub pipelines: FxHashMap<PipelineKey, Option<wgpu::RenderPipeline>>,
+    /// Compute pipelines keyed by (workgroup_size_x, workgroup_size_y, workgroup_size_z).
+    pub compute_pipelines: FxHashMap<(u32, u32, u32), Option<wgpu::ComputePipeline>>,
 }
 
 pub fn shader_stage(kind: u32) -> Option<Stage> {
@@ -160,16 +163,18 @@ pub fn build(
     {
         return Err("geometry and tessellation shaders are not supported by the wgpu backend".into());
     }
-    if sources.iter().any(|(s, _)| *s == Stage::Compute) {
-        return Err("compute shaders are not supported (OpenGL 4.6)".into());
-    }
+
+    let is_compute_only = sources.iter().all(|(s, _)| *s == Stage::Compute);
+
     let mut sources = sources.to_vec();
-    if !sources.iter().any(|(s, _)| *s == Stage::Vertex) {
-        sources.push((Stage::Vertex, FIXED_VERTEX));
-    }
-    if !sources.iter().any(|(s, _)| *s == Stage::Fragment) {
-        // wgpu needs a fragment stage whenever there are color attachments.
-        sources.push((Stage::Fragment, "#version 330 core\nvoid main() {}\n"));
+    if !is_compute_only {
+        if !sources.iter().any(|(s, _)| *s == Stage::Vertex) {
+            sources.push((Stage::Vertex, FIXED_VERTEX));
+        }
+        if !sources.iter().any(|(s, _)| *s == Stage::Fragment) {
+            // wgpu needs a fragment stage whenever there are color attachments.
+            sources.push((Stage::Fragment, "#version 330 core\nvoid main() {}\n"));
+        }
     }
     // Hash sources + bindings for linked-cache lookup.
     let mut hasher = FxHasher::default();
@@ -205,14 +210,54 @@ pub fn build(
         gpu.linked_cache.lock().insert(link_hash, Arc::clone(&arc));
         arc
     };
-    let mut vs = None;
-    let mut fs = None;
+    let mut vs: Option<wgpu::ShaderModule> = None;
+    let mut fs: Option<wgpu::ShaderModule> = None;
+    let mut cs: Option<wgpu::ShaderModule> = None;
     for (stage, words) in &linked.stages {
         match stage {
             Stage::Vertex => vs = Some(module(gpu, words, "vertex")?),
             Stage::Fragment => fs = Some(module(gpu, words, "fragment")?),
+            Stage::Compute => cs = Some(module(gpu, words, "compute")?),
             _ => {}
         }
+    }
+    if is_compute_only {
+        let Some(cs) = cs else {
+            return Err("no compute shader".into());
+        };
+        let uniform_data: Vec<Vec<u8>> = linked.defaults.iter().map(|d| vec![0; d.size as usize]).collect();
+        let block_bindings = linked.blocks.iter().map(|b| b.binding).collect();
+        let mut locations = Vec::new();
+        for (i, u) in linked.uniforms.iter().enumerate() {
+            if u.location >= 0 {
+                let start = u.location as usize;
+                if locations.len() < start + u.array_size as usize {
+                    locations.resize(start + u.array_size as usize, (usize::MAX, 0));
+                }
+                for e in 0..u.array_size {
+                    locations[start + e as usize] = (i, e);
+                }
+            }
+        }
+        let uploaded = vec![None; uniform_data.len()];
+        let builtins = linked.builtins.iter().map(|u| crate::compat::classify(&u.name)).collect();
+        return Ok(Box::new(Executable {
+            serial: next_version(),
+            linked,
+            vs: Default::default(),
+            fs: None,
+            cs: Some(cs),
+            uniform_data,
+            uniform_version: next_version(),
+            uploaded,
+            builtins,
+            sampler_units: Vec::new(),
+            block_bindings,
+            locations,
+            layouts: Default::default(),
+            pipelines: Default::default(),
+            compute_pipelines: Default::default(),
+        }));
     }
     let Some(vs) = vs else {
         return Err("no vertex shader".into());
@@ -241,8 +286,9 @@ pub fn build(
     Ok(Box::new(Executable {
         serial: next_version(),
         linked,
-        vs,
+        vs: Some(vs),
         fs,
+        cs,
         uniform_data,
         uniform_version: next_version(),
         uploaded,
@@ -252,6 +298,7 @@ pub fn build(
         locations,
         layouts: Default::default(),
         pipelines: Default::default(),
+        compute_pipelines: Default::default(),
     }))
 }
 

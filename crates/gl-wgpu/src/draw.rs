@@ -1233,7 +1233,7 @@ fn create_pipeline(gpu: &Gpu, exe: &Executable, layouts: &LayoutRef, key: &Pipel
         label: None,
         layout: Some(&layouts.pipeline_layout),
         vertex: wgpu::VertexState {
-            module: &exe.vs,
+            module: exe.vs.as_ref().unwrap(),
             entry_point: Some("main"),
             compilation_options: Default::default(),
             buffers: &buffers,
@@ -1265,6 +1265,27 @@ fn create_pipeline(gpu: &Gpu, exe: &Executable, layouts: &LayoutRef, key: &Pipel
     match crate::device::block_on(scope.pop()) {
         Some(e) => {
             log::error!("pipeline creation failed: {e}");
+            None
+        }
+        None => Some(pipeline),
+    }
+}
+
+/// Create a compute pipeline for the given workgroup dimensions.
+pub(crate) fn create_compute_pipeline(gpu: &Gpu, exe: &Executable) -> Option<wgpu::ComputePipeline> {
+    let cs = exe.cs.as_ref()?;
+    let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: cs,
+        entry_point: Some("main"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    match crate::device::block_on(scope.pop()) {
+        Some(e) => {
+            log::error!("compute pipeline creation failed: {e}");
             None
         }
         None => Some(pipeline),

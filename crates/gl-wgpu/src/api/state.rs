@@ -7,6 +7,7 @@ use crate::compat;
 use crate::consts as gl;
 use crate::context::{self, Context};
 use crate::get::{self, Value};
+use crate::program::ShaderProgramObject;
 
 fn set_cap(c: &mut Context, cap: u32, on: bool) {
     if compat::set_cap(c, cap, on) {
@@ -467,6 +468,52 @@ pub extern "C" fn glFlush() {
 #[no_mangle]
 pub extern "C" fn glFinish() {
     with(|c, _| c.frame.finish());
+}
+
+// ---- compute ---------------------------------------------------------------------------------
+
+/// Dispatches the current program's compute shader. `num_groups` are in workgroups; the
+/// per-workgroup size comes from the shader's `local_size_*` layout qualifier.
+#[no_mangle]
+pub extern "C" fn glDispatchCompute(num_groups_x: u32, num_groups_y: u32, num_groups_z: u32) {
+    with(|c, s| {
+        let program = c.state.program;
+        if program == 0 {
+            return c.set_error(gl::INVALID_OPERATION);
+        }
+        let gpu = c.gpu.clone();
+        let Some(ShaderProgramObject::Program(p)) = s.programs.get_mut(program) else {
+            return c.set_error(gl::INVALID_OPERATION);
+        };
+        let Some(exe) = p.exe.as_deref_mut() else {
+            return c.set_error(gl::INVALID_OPERATION);
+        };
+        if exe.cs.is_none() {
+            return c.set_error(gl::INVALID_OPERATION);
+        }
+        // One compute pipeline per program: the workgroup size lives in the shader source.
+        let pipeline = if let Some(cached) = exe.compute_pipelines.get(&(0, 0, 0)) {
+            cached.clone()
+        } else {
+            let built = crate::draw::create_compute_pipeline(&gpu, exe);
+            exe.compute_pipelines.insert((0, 0, 0), built.clone());
+            built
+        };
+        let Some(pipeline) = pipeline else {
+            return c.set_error(gl::INVALID_OPERATION);
+        };
+        c.frame.dispatch_compute(&pipeline, num_groups_x, num_groups_y, num_groups_z);
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn glDispatchComputeIndirect(indirect: isize) {
+    // Indirect dispatch needs an indirect buffer read on the CPU (wgpu has no
+    // dispatch_indirect yet); fall back to a no-op like unimplemented calls.
+    let _ = indirect;
+    context::with((), |_c, _| {
+        log::warn!("glDispatchComputeIndirect is not implemented; call ignored");
+    });
 }
 
 #[no_mangle]

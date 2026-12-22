@@ -273,4 +273,25 @@ impl Frame {
         let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
         self.in_flight.clear();
     }
+
+    /// Dispatch a compute pass. Ends any active render pass first.
+    pub fn dispatch_compute(
+        &mut self,
+        pipeline: &wgpu::ComputePipeline,
+        x: u32,
+        y: u32,
+        z: u32,
+    ) {
+        self.pass = None;
+        let encoder = self
+            .encoder
+            .as_mut()
+            .expect("command encoder must exist for compute dispatch");
+        let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: None,
+            timestamp_writes: None,
+        });
+        compute_pass.set_pipeline(pipeline);
+        compute_pass.dispatch_workgroups(x, y, z);
+    }
 }

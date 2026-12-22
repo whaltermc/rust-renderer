@@ -1220,7 +1220,7 @@ stubs!(
     glDeleteObjectARB, glDeleteProgramPipelines, glDeleteProgramsARB, glDeleteSemaphoresEXT,
     glDeleteTransformFeedbacks, glDeleteVertexShaderEXT, glDepthBoundsEXT, glDepthRangeArrayv,
     glDepthRangeIndexed, glDisableClientStateIndexedEXT, glDisableClientStateiEXT, glDisableVariantClientStateEXT,
-    glDisableVertexArrayEXT, glDispatchCompute, glDispatchComputeGroupSizeARB, glDispatchComputeIndirect,
+    glDisableVertexArrayEXT, glDispatchComputeGroupSizeARB,
     glDrawArraysInstancedBaseInstance, glDrawElementsInstancedBaseInstance, glDrawElementsInstancedBaseVertexBaseInstance, glDrawPixels,
     glDrawTransformFeedback, glDrawTransformFeedbackInstanced, glDrawTransformFeedbackStream, glDrawTransformFeedbackStreamInstanced,
     glEGLImageTargetTexStorageEXT, glEGLImageTargetTextureStorageEXT, glEdgeFlag, glEdgeFlagPointerEXT,
