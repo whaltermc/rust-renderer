@@ -68,9 +68,10 @@ fn main() {
     files.push(manifest.join("wrapper.cpp"));
 
     let android = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android");
-    // Termux is Android too, but ships LLVM's libc++ as a shared library instead of the
-    // NDK's static c++_static/c++abi pair.
-    let termux = std::env::var("PREFIX").is_ok_and(|p| p.contains("com.termux"));
+    // Every Android build links LLVM's libc++ as a shared library: the NDK and Termux
+    // both ship libc++_shared.so, and the packaging step bundles it next to the
+    // renderer. Linking c++_static here would conflict with the c++_shared that
+    // cargo-ndk (and the bundled runtime) already provide.
     let mut build = cc::Build::new();
     build
         .cpp(true)
@@ -89,16 +90,11 @@ fn main() {
         .flag_if_supported("-fno-exceptions")
         .flag_if_supported("-ffunction-sections")
         .flag_if_supported("-fvisibility=hidden");
-    if android && !termux {
-        build.cpp_link_stdlib("c++_static");
-    } else if termux {
+    if android {
         build.cpp_link_stdlib("c++_shared");
     }
     build.files(&files);
     build.compile("rr_glslang");
-    if android && !termux {
-        println!("cargo:rustc-link-lib=static=c++abi");
-    }
 
     println!("cargo:rerun-if-changed=wrapper.cpp");
     println!("cargo:rerun-if-changed=build.rs");
