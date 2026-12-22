@@ -204,7 +204,7 @@ pub extern "C" fn glLinkProgram(program: u32) {
             return;
         }
         let gpu = c.gpu.clone();
-        program::link_program(&gpu, s, program);
+        program::link_program(&gpu, s, program, c.glsl_version);
     });
 }
 

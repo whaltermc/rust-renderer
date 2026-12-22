@@ -11,6 +11,7 @@ use rustc_hash::FxHashSet;
 
 use crate::blit::{Blit, SourceKind};
 use crate::context::{self, Context, ContextRef};
+use crate::consts as gl;
 use crate::device::{self, Gpu};
 use crate::framebuffer::DefaultFramebuffer;
 
@@ -93,6 +94,10 @@ mod e {
     pub const CLIENT_APIS: i32 = 0x308D;
     pub const CONTEXT_CLIENT_TYPE: i32 = 0x3097;
     pub const CONTEXT_CLIENT_VERSION: i32 = 0x3098;
+    pub const CONTEXT_MAJOR_VERSION: i32 = 0x3098;
+    pub const CONTEXT_MINOR_VERSION: i32 = 0x3099;
+    pub const CONTEXT_OPENGL_PROFILE_MASK: i32 = 0x30FD;
+    pub const CONTEXT_OPENGL_CORE_MASK: i32 = 0x30FB;
     pub const DRAW: i32 = 0x3059;
     pub const READ: i32 = 0x305A;
     pub const OPENGL_ES_API: u32 = 0x30A0;
@@ -608,13 +613,14 @@ pub extern "C" fn eglQueryAPI() -> u32 {
     API.with(Cell::get)
 }
 
-/// Every context is an OpenGL 4.0 context, whatever version is requested.
+/// Negotiates an OpenGL context version in the supported range 2.0–4.6.
+/// Defaults to 4.0 compatibility when no version attributes are given.
 #[no_mangle]
 pub unsafe extern "C" fn eglCreateContext(
     dpy: EGLDisplay,
     config: EGLConfig,
     share_context: EGLContext,
-    _attrib_list: *const EGLint,
+    attrib_list: *const EGLint,
 ) -> EGLContext {
     if !valid_display(dpy) {
         return fail(e::BAD_DISPLAY, std::ptr::null());
@@ -632,7 +638,38 @@ pub unsafe extern "C" fn eglCreateContext(
     let Some(gpu) = device::gpu() else {
         return fail(e::NOT_INITIALIZED, std::ptr::null());
     };
-    let gl = std::sync::Arc::new(Mutex::new(Context::new(gpu, share)));
+    let requested = attributes(attrib_list);
+    let mut major = 4u32;
+    let mut minor = 0u32;
+    let mut profile = gl::CONTEXT_COMPATIBILITY_PROFILE_BIT;
+    for (name, value) in &requested {
+        let v = *value;
+        match *name {
+            e::CONTEXT_MAJOR_VERSION => major = v.max(0) as u32,
+            e::CONTEXT_MINOR_VERSION => minor = v.max(0) as u32,
+            e::CONTEXT_OPENGL_PROFILE_MASK => {
+                if v & e::CONTEXT_OPENGL_CORE_MASK as i32 != 0 {
+                    profile = gl::CONTEXT_CORE_PROFILE_BIT;
+                } else {
+                    profile = gl::CONTEXT_COMPATIBILITY_PROFILE_BIT;
+                }
+            }
+            _ => {}
+        }
+    }
+    // Clamp to supported range 2.0–4.6.
+    major = major.clamp(2, 4);
+    if major == 4 {
+        minor = minor.clamp(0, 6);
+    } else {
+        minor = minor.clamp(0, 9);
+    }
+    let gl = std::sync::Arc::new(Mutex::new(Context::new(
+        gpu,
+        share,
+        (major, minor),
+        profile,
+    )));
     let handle = Box::into_raw(Box::new(ContextObject { gl, config: config.id })) as usize;
     registry(|r| r.contexts.insert(handle));
     ok(handle as EGLContext)

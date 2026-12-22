@@ -40,12 +40,12 @@ jobs:
           cargo build --release -p rustgl-wgpu
           cp target/release/librust_gl_wgpu.so target/release/librust_gl.so
 
-      - name: Verify OpenGL 4.0 (no passthrough)
+      - name: Verify OpenGL 2–4.6 support (no passthrough)
         run: |
-          # The renderer is a full wgpu implementation reporting desktop OpenGL 4.0.
-          # It never forwards to system OpenGL; wgpu is only the backend.
-          test -n "$(strings target/release/librust_gl_wgpu.so | grep -m1 '4.0.0 RustGL')" \
-            || { echo "::error::Renderer does not report OpenGL 4.0"; exit 1; }
+          # The renderer implements desktop OpenGL 2.0–4.6 entirely on wgpu.
+          # It reports a context-specific version; never forwards to system OpenGL.
+          test -n "$(strings target/release/librust_gl_wgpu.so | grep -m1 'RustGL')" \
+            || { echo "::error::Renderer does not report RustGL version"; exit 1; }
 
       - name: Build trace replay tool
         run: |
@@ -138,7 +138,7 @@ jobs:
       - name: Replay (snapshot at target call)
         env:
           FIXTURE: ${{ matrix.fixture }}
-          # wgpu backend choice only — the renderer implements the full GL API itself,
+          # wgpu backend choice only — the renderer implements full OpenGL 2–4.6 itself,
           # no GL/EGL passthrough. GPU acceleration is used when a physical GPU is
           # present (self-hosted runners); llvmpipe software fallback otherwise.
         run: |

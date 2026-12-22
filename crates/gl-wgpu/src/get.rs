@@ -9,10 +9,15 @@ use crate::context::{Context, Shared};
 use crate::state::{AttribValue, IndexedBinding};
 use crate::texture::target_index;
 
-pub const MAJOR: u32 = 4;
-pub const MINOR: u32 = 0;
-pub const VERSION: &str = concat!("4.0.0 RustGL ", env!("CARGO_PKG_VERSION"));
-pub const SHADING_LANGUAGE_VERSION: &str = "4.00";
+/// Builds the GL_VERSION string for a given context version.
+pub fn version_string(major: u32, minor: u32) -> String {
+    format!("{major}.{minor}.0 RustGL {}", env!("CARGO_PKG_VERSION"))
+}
+
+/// Builds the GLSL version string for a given context GLSL version.
+pub fn shading_language_version_string(major: u32, minor: u32) -> String {
+    format!("{major}.{minor:02}")
+}
 
 /// Extensions whose functions are all implemented. `GL_ARB_shader_objects` is deliberately
 /// absent: GL 2.0 names cover it, and apitrace shares one handle map between shaders and
@@ -93,8 +98,10 @@ pub fn string(c: &mut Context, name: u32) -> *const u8 {
             let info = &c.gpu.info;
             static_string(&format!("{} ({:?}, wgpu)", info.name, info.backend))
         }
-        gl::VERSION => static_string(VERSION),
-        gl::SHADING_LANGUAGE_VERSION => static_string(SHADING_LANGUAGE_VERSION),
+        gl::VERSION => static_string(&version_string(c.gl_version.0, c.gl_version.1)),
+        gl::SHADING_LANGUAGE_VERSION => {
+            static_string(&shading_language_version_string(c.glsl_version.0, c.glsl_version.1))
+        }
         gl::EXTENSIONS => static_string(&advertised().collect::<Vec<_>>().join(" ")),
         _ => {
             c.set_error(gl::INVALID_ENUM);
@@ -205,9 +212,9 @@ pub fn get(c: &mut Context, s: &Shared, pname: u32) -> Option<Value> {
         }
     };
     let v = match pname {
-        gl::MAJOR_VERSION => int(MAJOR.into()),
-        gl::MINOR_VERSION => int(MINOR.into()),
-        gl::CONTEXT_PROFILE_MASK => int(gl::CONTEXT_COMPATIBILITY_PROFILE_BIT.into()),
+        gl::MAJOR_VERSION => int(c.gl_version.0.into()),
+        gl::MINOR_VERSION => int(c.gl_version.1.into()),
+        gl::CONTEXT_PROFILE_MASK => int(c.profile.into()),
         gl::CONTEXT_FLAGS => int(0),
         gl::NUM_EXTENSIONS => int(advertised().count() as i64),
         gl::NUM_SHADING_LANGUAGE_VERSIONS => int(1),

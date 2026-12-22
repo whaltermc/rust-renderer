@@ -116,12 +116,23 @@ fn module(gpu: &Gpu, words: &[u32], label: &str) -> Result<wgpu::ShaderModule, S
 /// Vertex shader used when a program has only a fragment shader (fixed-function vertex stage).
 const FIXED_VERTEX: &str = "#version 120\nvoid main() {\n    gl_Position = ftransform();\n    gl_FrontColor = gl_Color;\n    gl_TexCoord[0] = gl_TextureMatrix[0] * gl_MultiTexCoord0;\n    gl_TexCoord[1] = gl_TextureMatrix[1] * gl_MultiTexCoord1;\n    gl_FogFragCoord = length((gl_ModelViewMatrix * gl_Vertex).xyz);\n}\n";
 
+/// Returns a version-appropriate default fragment shader for programs with no fragment stage.
+fn default_fragment_shader(glsl_major: u32, glsl_minor: u32) -> String {
+    if glsl_major >= 3 {
+        format!("#version {glsl_major}{glsl_minor:02} core\nvoid main() {{}}\n")
+    } else {
+        // GLSL 1.x: no profile qualifier needed
+        format!("#version {glsl_major}{glsl_minor:02}\nvoid main() {{}}\n")
+    }
+}
+
 /// Builds an executable from shader sources.
 pub fn build(
     gpu: &Gpu,
     sources: &[(Stage, &str)],
     attrib_bindings: &[(String, u32)],
     frag_bindings: &[(String, u32, u32)],
+    glsl_version: (u32, u32),
 ) -> Result<Box<Executable>, String> {
     if sources
         .iter()
@@ -130,15 +141,16 @@ pub fn build(
         return Err("geometry and tessellation shaders are not supported by the wgpu backend".into());
     }
     if sources.iter().any(|(s, _)| *s == Stage::Compute) {
-        return Err("compute shaders are not supported (OpenGL 4.0)".into());
+        return Err("compute shaders are not supported".into());
     }
     let mut sources = sources.to_vec();
     if !sources.iter().any(|(s, _)| *s == Stage::Vertex) {
         sources.push((Stage::Vertex, FIXED_VERTEX));
     }
+    let default_fs: Option<String>;
     if !sources.iter().any(|(s, _)| *s == Stage::Fragment) {
-        // wgpu needs a fragment stage whenever there are color attachments.
-        sources.push((Stage::Fragment, "#version 330 core\nvoid main() {}\n"));
+        default_fs = Some(default_fragment_shader(glsl_version.0, glsl_version.1));
+        sources.push((Stage::Fragment, default_fs.as_deref().unwrap()));
     }
     let linked = rustgl_glsl::link(
         &sources,
@@ -199,7 +211,7 @@ pub fn build(
     }))
 }
 
-pub fn link_program(gpu: &Gpu, shared: &mut Shared, name: u32) {
+pub fn link_program(gpu: &Gpu, shared: &mut Shared, name: u32, glsl_version: (u32, u32)) {
     let Some(ShaderProgramObject::Program(program)) = shared.programs.get(name) else {
         return;
     };
@@ -238,7 +250,7 @@ pub fn link_program(gpu: &Gpu, shared: &mut Shared, name: u32) {
         Some(e) => Err(e),
         None => {
             let refs: Vec<(Stage, &str)> = merged.iter().map(|(s, t)| (*s, t.as_str())).collect();
-            build(gpu, &refs, &attribs, &frags)
+            build(gpu, &refs, &attribs, &frags, glsl_version)
         }
     };
     let Some(ShaderProgramObject::Program(program)) = shared.programs.get_mut(name) else {
