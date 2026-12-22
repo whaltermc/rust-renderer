@@ -52,7 +52,7 @@ jobs:
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
       - name: Install cargo-ndk
-        run: cargo install cargo-ndk --version 2.11.0
+        run: cargo install cargo-ndk
 
       - name: Test Rust renderer
         run: cargo test -p rustgl-glsl
@@ -138,7 +138,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          AAR="aar/build/outputs/aar/renderer-release.aar"
+          AAR="aar/build/outputs/aar/aar-release.aar"
           test -f "$AAR"
 
           unzip -Z1 "$AAR" > /tmp/aar-files.txt
