@@ -1262,7 +1262,7 @@ fn create_pipeline(gpu: &Gpu, exe: &Executable, layouts: &LayoutRef, key: &Pipel
         multiview_mask: None,
         cache: None,
     });
-    match crate::device::block_on(scope.pop()) {
+    match crate::device::pop_error_scope(scope) {
         Some(e) => {
             log::error!("pipeline creation failed: {e}");
             None
@@ -1283,7 +1283,7 @@ pub(crate) fn create_compute_pipeline(gpu: &Gpu, exe: &Executable) -> Option<wgp
         compilation_options: Default::default(),
         cache: None,
     });
-    match crate::device::block_on(scope.pop()) {
+    match crate::device::pop_error_scope(scope) {
         Some(e) => {
             log::error!("compute pipeline creation failed: {e}");
             None

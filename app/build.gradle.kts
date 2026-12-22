@@ -93,7 +93,7 @@ tasks.whenTaskAdded {
 
 tasks.register<Copy>("packageRustGlAar") {
     dependsOn(":aar:assembleRelease")
-    from(rootProject.layout.projectDirectory.dir("aar/build/outputs/aar/renderer-release.aar"))
+    from(rootProject.layout.projectDirectory.dir("aar/build/outputs/aar/aar-release.aar"))
     into(layout.buildDirectory.dir("outputs/aar"))
     rename { "RustGL.aar" }
 }

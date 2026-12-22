@@ -42,6 +42,13 @@ impl Gpu {
 }
 
 pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    block_on_timeout(future, None).expect("block_on without timeout never times out")
+}
+
+/// Spin-polls `future` to completion. With a deadline, returns `None` when the future
+/// does not resolve in time — mobile drivers (notably Mali's Vulkan error scopes) can
+/// leave wgpu futures unresolved, and an unbounded spin here freezes the whole game.
+pub fn block_on_timeout<F: std::future::Future>(future: F, timeout: Option<std::time::Duration>) -> Option<F::Output> {
     use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
     fn raw() -> RawWaker {
         static VTABLE: RawWakerVTable = RawWakerVTable::new(|_| raw(), |_| {}, |_| {}, |_| {});
@@ -51,11 +58,37 @@ pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
     let waker = unsafe { Waker::from_raw(raw()) };
     let mut cx = Context::from_waker(&waker);
     let mut future = std::pin::pin!(future);
+    let start = std::time::Instant::now();
     loop {
         if let Poll::Ready(v) = future.as_mut().poll(&mut cx) {
-            return v;
+            return Some(v);
+        }
+        if let Some(timeout) = timeout {
+            if start.elapsed() > timeout {
+                return None;
+            }
         }
         std::thread::yield_now();
+    }
+}
+
+/// Deadline for one device-creation step (`request_adapter`, `request_device`,
+/// an error-scope pop). A driver that does not answer within this window is
+/// treated as wedged: boot surfaces an error (and falls back to another
+/// backend) instead of freezing the game on the launcher splash forever.
+const BOOT_STEP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Pops a validation error scope with a deadline. Mobile drivers (notably
+/// Mali's Vulkan error scopes) can leave the scope future unresolved forever;
+/// on timeout we log and continue as if no error occurred rather than
+/// freezing the game.
+pub(crate) fn pop_error_scope(scope: wgpu::ErrorScopeGuard) -> Option<wgpu::Error> {
+    match block_on_timeout(scope.pop(), Some(BOOT_STEP_TIMEOUT)) {
+        Some(error) => error,
+        None => {
+            log::warn!("error scope did not resolve in time; assuming no error");
+            None
+        }
     }
 }
 
@@ -65,9 +98,18 @@ fn backends() -> wgpu::Backends {
     match std::env::var("RUSTGL_BACKEND").unwrap_or_default().to_ascii_lowercase().as_str() {
         "vulkan" | "vk" => wgpu::Backends::VULKAN,
         "gles" | "gl" => wgpu::Backends::GL,
-        // Try Vulkan first for hardware acceleration on supported devices,
-        // fall back to OpenGL (wgpu's GLES backend) on devices like Mali-G77
-        // where Vulkan 1.2 / required extensions are missing.
+        // Android: OpenGL only. wgpu initializes the Vulkan driver eagerly inside
+        // `Instance::new` (ICD load, vkCreateInstance) — before `request_adapter`
+        // is ever polled — and half-working mobile Vulkan drivers (Mali pre-1.2,
+        // PanVK, …) can wedge there without returning an error. That froze the
+        // game on the launcher splash forever: no timeout can rescue a call we
+        // never get to poll. The vendor GLES driver always works, and Vulkan
+        // stays opt-in via RUSTGL_BACKEND=vulkan (waits are bounded below).
+        #[cfg(target_os = "android")]
+        _ => wgpu::Backends::GL,
+        // Desktop: try Vulkan first, fall back to OpenGL (wgpu's GLES backend)
+        // on devices where Vulkan 1.2 / required extensions are missing.
+        #[cfg(not(target_os = "android"))]
         _ => wgpu::Backends::VULKAN | wgpu::Backends::GL,
     }
 }
@@ -108,18 +150,26 @@ fn create() -> Result<Gpu, String> {
         compatible_surface: None,
         apply_limit_buckets: false,
     };
-    let adapter = block_on(instance.request_adapter(&options)).map_err(|e| format!("no adapter: {e}"))?;
+    // Bounded: a driver that never answers must surface as an error (so boot
+    // can fail cleanly or fall back) instead of spinning here forever.
+    let adapter = block_on_timeout(instance.request_adapter(&options), Some(BOOT_STEP_TIMEOUT))
+        .ok_or("no adapter: request_adapter never completed (driver wedged?)")?
+        .map_err(|e| format!("no adapter: {e}"))?;
     let features = adapter.features() & wanted_features();
     let limits = adapter.limits();
-    let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("RustGL"),
-        required_features: features,
-        required_limits: limits.clone(),
-        default_queue: Default::default(),
-        experimental_features: Default::default(),
-        memory_hints: wgpu::MemoryHints::Performance,
-        trace: wgpu::Trace::Off,
-    }))
+    let (device, queue) = block_on_timeout(
+        adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("RustGL"),
+            required_features: features,
+            required_limits: limits.clone(),
+            default_queue: Default::default(),
+            experimental_features: Default::default(),
+            memory_hints: wgpu::MemoryHints::Performance,
+            trace: wgpu::Trace::Off,
+        }),
+        Some(BOOT_STEP_TIMEOUT),
+    )
+    .ok_or("request_device never completed (driver wedged?)")?
     .map_err(|e| format!("request_device: {e}"))?;
     // wgpu panics on validation errors by default; report them instead.
     device.on_uncaptured_error(Arc::new(|e: wgpu::Error| log::error!("wgpu: {e}")));

@@ -10,7 +10,7 @@ use rustgl_glsl::{Linked, LinkOptions, Stage, Uniform};
 use crate::buffer::next_version;
 use crate::consts as gl;
 use crate::context::{Context, Shared};
-use crate::device::{block_on, Gpu};
+use crate::device::Gpu;
 use crate::draw::{Layouts, PipelineKey};
 
 #[derive(Default)]
@@ -138,7 +138,7 @@ fn module(gpu: &Gpu, words: &[u32], label: &str) -> Result<wgpu::ShaderModule, S
         label: Some(label),
         source: wgpu::ShaderSource::SpirV(Cow::Borrowed(words)),
     });
-    match block_on(scope.pop()) {
+    match crate::device::pop_error_scope(scope) {
         Some(e) => Err(e.to_string()),
         None => {
             gpu.shader_module_cache.lock().insert(hash, module.clone());
