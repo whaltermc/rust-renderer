@@ -54,23 +54,11 @@ pub struct Context {
     pub error: u32,
     /// Set when a surface was bound for the first time (initialises viewport and scissor).
     pub had_surface: bool,
-    /// Negotiated OpenGL version (major, minor). Supported range: 2.0–4.6.
-    pub gl_version: (u32, u32),
-    /// Negotiated GLSL version (major, minor).
-    pub glsl_version: (u32, u32),
-    /// Context profile mask (COMPATIBILITY or CORE).
-    pub profile: u32,
 }
 
 impl Context {
-    pub fn new(
-        gpu: Arc<Gpu>,
-        share: Option<Arc<Mutex<Shared>>>,
-        version: (u32, u32),
-        profile: u32,
-    ) -> Self {
+    pub fn new(gpu: Arc<Gpu>, share: Option<Arc<Mutex<Shared>>>) -> Self {
         let shared = share.unwrap_or_default();
-        let (glsl_major, glsl_minor) = glsl_version_for_gl_version(version.0, version.1);
         Self {
             frame: Frame::new(gpu.clone()),
             caches: DrawCaches::new(&gpu),
@@ -87,9 +75,6 @@ impl Context {
             proxy_image: (0, 0, 0, 0),
             error: gl::NO_ERROR,
             had_surface: false,
-            gl_version: version,
-            glsl_version: (glsl_major, glsl_minor),
-            profile,
         }
     }
 
@@ -123,26 +108,6 @@ impl Context {
             }
             &mut self.default_vao
         }
-    }
-}
-
-/// Maps an OpenGL version to its corresponding GLSL version.
-fn glsl_version_for_gl_version(major: u32, minor: u32) -> (u32, u32) {
-    match (major, minor) {
-        (2, 0) => (1, 10),
-        (2, 1) => (1, 20),
-        (3, 0) => (1, 30),
-        (3, 1) => (1, 40),
-        (3, 2) => (1, 50),
-        (3, 3) => (3, 30),
-        (4, 0) => (4, 00),
-        (4, 1) => (4, 10),
-        (4, 2) => (4, 20),
-        (4, 3) => (4, 30),
-        (4, 4) => (4, 40),
-        (4, 5) => (4, 50),
-        (4, 6) => (4, 60),
-        _ => (4, 00),
     }
 }
 

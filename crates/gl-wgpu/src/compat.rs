@@ -1540,7 +1540,7 @@ fn fragment_source(key: &FixedKey) -> String {
 fn build_fixed(c: &Context, key: &FixedKey) -> Option<Box<Executable>> {
     let vs = vertex_source(key);
     let fs = fragment_source(key);
-    match program::build(&c.gpu, &[(Stage::Vertex, &vs), (Stage::Fragment, &fs)], &[], &[], c.glsl_version) {
+    match program::build(&c.gpu, &[(Stage::Vertex, &vs), (Stage::Fragment, &fs)], &[], &[]) {
         Ok(mut exe) => {
             for (i, sampler) in exe.linked.samplers.iter().enumerate() {
                 if let Some(unit) = sampler.name.strip_prefix("rr_Sampler").and_then(|u| u.parse().ok()) {
