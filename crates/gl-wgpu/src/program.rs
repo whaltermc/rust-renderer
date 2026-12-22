@@ -161,7 +161,7 @@ pub fn build(
         return Err("geometry and tessellation shaders are not supported by the wgpu backend".into());
     }
     if sources.iter().any(|(s, _)| *s == Stage::Compute) {
-        return Err("compute shaders are not supported (OpenGL 4.0)".into());
+        return Err("compute shaders are not supported (OpenGL 4.6)".into());
     }
     let mut sources = sources.to_vec();
     if !sources.iter().any(|(s, _)| *s == Stage::Vertex) {
