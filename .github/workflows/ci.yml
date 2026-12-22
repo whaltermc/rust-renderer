@@ -98,8 +98,8 @@ jobs:
           FIXTURE: ${{ matrix.fixture }}
         run: |
           chmod +x bin/rust_renderer_trace_replay bin/librust_gl.so
-          mkdir -p out traces
-          tar -xzf "tools/trace_replay/fixtures/$FIXTURE.tgz" -C traces
+          mkdir -p out traces/"$FIXTURE"
+          tar -xzf "tools/trace_replay/fixtures/$FIXTURE.tgz" -C traces/"$FIXTURE"
           golden=$(ls tools/trace_replay/fixtures/"$FIXTURE".*.png | grep -E '\.[0-9]+\.png$' | head -1)
           echo "golden=$golden" >> "$GITHUB_ENV"
           base=$(basename "$golden" .png)
