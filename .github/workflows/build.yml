@@ -1,10 +1,8 @@
-
 name: Build Renderer Plugin APK
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -14,7 +12,7 @@ jobs:
   apk:
     name: Build APK and AAR (All Android ABIs)
     runs-on: ubuntu-24.04
-
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -40,9 +38,7 @@ jobs:
       - name: Install Android SDK and NDK
         run: |
           SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
-
           yes | "$SDKMANAGER" --licenses || true
-
           "$SDKMANAGER" \
             "platform-tools" \
             "platforms;android-34" \
@@ -56,7 +52,7 @@ jobs:
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
       - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
+        run: cargo install cargo-ndk
 
       - name: Test Rust renderer
         run: cargo test -p rustgl-glsl
@@ -64,10 +60,7 @@ jobs:
       - name: Build Rust renderer for all ABIs
         run: |
           cargo ndk \
-            -t arm64-v8a \
-            -t armeabi-v7a \
-            -t x86 \
-            -t x86_64 \
+            -t arm64-v8a -t armeabi-v7a -t x86 -t x86_64 \
             build --release -p rustgl-wgpu
 
       - name: Install native libraries into APK and AAR modules
@@ -86,17 +79,21 @@ jobs:
             # The wgpu renderer builds as librust_gl_wgpu.so; the launcher
             # loads it under the librust_gl.so name.
             LIB="target/${TARGETS[$ABI]}/release/librust_gl_wgpu.so"
-
-            test -f "$LIB" || {
-              echo "::error::Missing $LIB"
-              exit 1
-            }
+            test -f "$LIB" || { echo "::error::Missing $LIB"; exit 1; }
 
             install -D "$LIB" \
               "app/src/main/jniLibs/$ABI/librust_gl.so"
-
             install -D "$LIB" \
               "aar/src/main/jniLibs/$ABI/librust_gl.so"
+
+            # Bundle the C++ runtime: glslang links libc++ dynamically and the
+            # linker namespace only sees the plugin's own jniLibs directory.
+            install -D \
+              "$ANDROID_NDK_HOME/sources/cxx-stl/llvm-libc++/libs/$ABI/libc++_shared.so" \
+              "app/src/main/jniLibs/$ABI/libc++_shared.so"
+            install -D \
+              "$ANDROID_NDK_HOME/sources/cxx-stl/llvm-libc++/libs/$ABI/libc++_shared.so" \
+              "aar/src/main/jniLibs/$ABI/libc++_shared.so"
           done
 
       - name: Set up Gradle
@@ -105,10 +102,7 @@ jobs:
           gradle-version: "8.7"
 
       - name: Build APK and AAR
-        working-directory: .
-        run: |
-          gradle :app:assembleDebug :aar:assembleRelease \
-            --stacktrace --no-daemon
+        run: ./gradlew :app:assembleDebug :aar:assembleRelease --stacktrace --no-daemon
 
       - name: Verify APK contains all ABIs
         shell: bash
@@ -165,4 +159,3 @@ jobs:
           name: rust-renderer-library-all-android-abis
           path: aar/build/outputs/aar/renderer-release.aar
           if-no-files-found: error
-          
