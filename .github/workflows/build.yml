@@ -15,12 +15,12 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
         with:
           submodules: recursive
 
       - name: Set up Java
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
@@ -52,7 +52,7 @@ jobs:
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
       - name: Install cargo-ndk
-        run: cargo install cargo-ndk
+        run: cargo install cargo-ndk --version 2.11.0
 
       - name: Test Rust renderer
         run: cargo test -p rustgl-glsl
@@ -88,12 +88,15 @@ jobs:
 
             # Bundle the C++ runtime: glslang links libc++ dynamically and the
             # linker namespace only sees the plugin's own jniLibs directory.
-            # Path varies by NDK version: sources/ (<= r25) vs sysroot (r26+).
-            LIBCXX="$ANDROID_NDK_HOME/sources/cxx-stl/llvm-libc++/libs/$ABI/libc++_shared.so"
-            if [ ! -f "$LIBCXX" ]; then
-                LIBCXX=$(find "$ANDROID_NDK_HOME/toolchains" -name "libc++_shared.so" -path "*$ABI*" 2>/dev/null | head -1)
+            # NDK r27 moved libc++ out of sources/cxx-stl/; search both old
+            # and new locations.
+            LIBCXX=""
+            if [ -f "$ANDROID_NDK_HOME/sources/cxx-stl/llvm-libc++/libs/$ABI/libc++_shared.so" ]; then
+              LIBCXX="$ANDROID_NDK_HOME/sources/cxx-stl/llvm-libc++/libs/$ABI/libc++_shared.so"
+            else
+              LIBCXX=$(find "$ANDROID_NDK_HOME/toolchains" -name "libc++_shared.so" -path "*$ABI*" 2>/dev/null | head -1)
             fi
-            if [ -f "$LIBCXX" ]; then
+            if [ -n "$LIBCXX" ] && [ -f "$LIBCXX" ]; then
               install -D "$LIBCXX" "app/src/main/jniLibs/$ABI/libc++_shared.so"
               install -D "$LIBCXX" "aar/src/main/jniLibs/$ABI/libc++_shared.so"
             else
@@ -102,7 +105,7 @@ jobs:
           done
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v5
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
 
