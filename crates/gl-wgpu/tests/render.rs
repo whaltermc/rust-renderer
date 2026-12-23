@@ -183,7 +183,7 @@ fn texture_2x2(texels: [[u8; 4]; 4]) -> u32 {
 fn version_strings_and_clear() {
     context();
     let version = unsafe { CStr::from_ptr(glGetString(gl::VERSION).cast()) };
-    assert!(version.to_str().unwrap().starts_with("4.0"), "{version:?}");
+    assert!(version.to_str().unwrap().starts_with("4.6"), "{version:?}");
     let mut major = 0;
     unsafe { glGetIntegerv(gl::MAJOR_VERSION, &mut major) };
     assert_eq!(major, 4);

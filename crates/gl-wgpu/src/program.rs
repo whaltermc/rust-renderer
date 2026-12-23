@@ -194,21 +194,30 @@ pub fn build(
     let link_hash = hasher.finish();
 
     // Return cached linked result if the same sources/bindings were linked before.
-    let linked = if let Some(cached) = gpu.linked_cache.lock().get(&link_hash) {
-        Arc::clone(cached)
-    } else {
-        let linked = rustgl_glsl::link(
-            &sources,
-            &LinkOptions {
-                attrib_bindings: attrib_bindings.to_vec(),
-                frag_bindings: frag_bindings.to_vec(),
-                clip_fix: true,
-                alpha_test: true,
-            },
-        )?;
-        let arc = Arc::new(linked);
-        gpu.linked_cache.lock().insert(link_hash, Arc::clone(&arc));
-        arc
+    // The guard must be dropped before the miss path re-locks the same mutex:
+    // `if let Some(x) = mutex.lock().get(..)` keeps the guard alive across the
+    // whole if/else, so a plain `.lock()` inside `else` self-deadlocks the
+    // thread on every cache miss — Minecraft froze forever on its first
+    // glLinkProgram at boot (black screen, any backend).
+    let linked = {
+        let cached = gpu.linked_cache.lock().get(&link_hash).cloned();
+        match cached {
+            Some(cached) => cached,
+            None => {
+                let linked = rustgl_glsl::link(
+                    &sources,
+                    &LinkOptions {
+                        attrib_bindings: attrib_bindings.to_vec(),
+                        frag_bindings: frag_bindings.to_vec(),
+                        clip_fix: true,
+                        alpha_test: true,
+                    },
+                )?;
+                let arc = Arc::new(linked);
+                gpu.linked_cache.lock().insert(link_hash, Arc::clone(&arc));
+                arc
+            }
+        }
     };
     let mut vs: Option<wgpu::ShaderModule> = None;
     let mut fs: Option<wgpu::ShaderModule> = None;

@@ -98,18 +98,12 @@ fn backends() -> wgpu::Backends {
     match std::env::var("RUSTGL_BACKEND").unwrap_or_default().to_ascii_lowercase().as_str() {
         "vulkan" | "vk" => wgpu::Backends::VULKAN,
         "gles" | "gl" => wgpu::Backends::GL,
-        // Android: OpenGL only. wgpu initializes the Vulkan driver eagerly inside
-        // `Instance::new` (ICD load, vkCreateInstance) — before `request_adapter`
-        // is ever polled — and half-working mobile Vulkan drivers (Mali pre-1.2,
-        // PanVK, …) can wedge there without returning an error. That froze the
-        // game on the launcher splash forever: no timeout can rescue a call we
-        // never get to poll. The vendor GLES driver always works, and Vulkan
-        // stays opt-in via RUSTGL_BACKEND=vulkan (waits are bounded below).
-        #[cfg(target_os = "android")]
-        _ => wgpu::Backends::GL,
-        // Desktop: try Vulkan first, fall back to OpenGL (wgpu's GLES backend)
-        // on devices where Vulkan 1.2 / required extensions are missing.
-        #[cfg(not(target_os = "android"))]
+        // Try Vulkan first for hardware acceleration on supported devices,
+        // fall back to OpenGL (wgpu's GLES backend) on devices like Mali-G77
+        // where Vulkan 1.2 / required extensions are missing and the adapter
+        // request fails cleanly. Boot-time waits are bounded (see
+        // BOOT_STEP_TIMEOUT), so a slow driver surfaces as an error and the
+        // fallback still happens.
         _ => wgpu::Backends::VULKAN | wgpu::Backends::GL,
     }
 }
