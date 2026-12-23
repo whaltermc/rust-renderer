@@ -1831,12 +1831,24 @@ fn realize_streams(
     plan: &Plan,
     instances: u32,
 ) -> Result<Vec<(wgpu::Buffer, u64, u64)>, u32> {
-    // Compute source hash for cache lookup
-    let mut hasher = FxHasher::default();
-    for stream in streams {
-        hash_stream_source(&mut hasher, stream, s);
-    }
-    let cache_key = hasher.finish();
+    // Only cache streams whose identity is stable. Buffer-backed sources carry a
+    // version, but raw client pointers and constant values do not: allocator
+    // reuse hands a freed display-list batch's address to the next draw's
+    // vertices, and constants (the current color) differ per draw — caching
+    // those replayed stale data (wrong colors, vanishing immediate-mode draws).
+    // The uncached paths just re-upload; they are the immediate-mode minority.
+    let cacheable = streams.iter().all(|stream| match &stream.source {
+        StreamSource::Buffer { .. } => true,
+        StreamSource::Converted { attributes } => attributes.iter().all(|(a, _)| a.buffer != 0),
+        _ => false,
+    });
+    let cache_key = cacheable.then(|| {
+        let mut hasher = FxHasher::default();
+        for stream in streams {
+            hash_stream_source(&mut hasher, stream, s);
+        }
+        hasher.finish()
+    });
 
     // Check cache: if all streams are cached and buffers are large enough, reuse.
     let elements_per_stream: Vec<u64> = streams
@@ -1857,14 +1869,16 @@ fn realize_streams(
         })
         .collect();
 
-    if let Some((cached_buffers, _cached_sizes)) = c.caches.converted_streams.get(&cache_key) {
-        if cached_buffers.len() == streams.len()
-            && cached_buffers
-                .iter()
-                .zip(needed_sizes.iter())
-                .all(|((_, _, cached_size), needed)| cached_size >= needed)
-        {
-            return Ok(cached_buffers.clone());
+    if let Some(cache_key) = cache_key {
+        if let Some((cached_buffers, _cached_sizes)) = c.caches.converted_streams.get(&cache_key) {
+            if cached_buffers.len() == streams.len()
+                && cached_buffers
+                    .iter()
+                    .zip(needed_sizes.iter())
+                    .all(|((_, _, cached_size), needed)| cached_size >= needed)
+            {
+                return Ok(cached_buffers.clone());
+            }
         }
     }
 
@@ -1920,9 +1934,11 @@ fn realize_streams(
         out.push(bound);
     }
 
-    // Store in cache for reuse next frame
-    let sizes: Vec<u64> = out.iter().map(|(_, _, s)| *s).collect();
-    c.caches.converted_streams.insert(cache_key, (out.clone(), sizes));
+    // Store in cache for reuse next frame (only for stable-identity streams).
+    if let Some(cache_key) = cache_key {
+        let sizes: Vec<u64> = out.iter().map(|(_, _, s)| *s).collect();
+        c.caches.converted_streams.insert(cache_key, (out.clone(), sizes));
+    }
 
     Ok(out)
 }
