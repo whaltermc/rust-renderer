@@ -165,5 +165,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: rust-renderer-library-all-android-abis
-          path: aar/build/outputs/aar/renderer-release.aar
+          path: aar/build/outputs/aar/aar-release.aar
           if-no-files-found: error
