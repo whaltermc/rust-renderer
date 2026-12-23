@@ -307,4 +307,25 @@ impl Frame {
         compute_pass.set_pipeline(pipeline);
         compute_pass.dispatch_workgroups(x, y, z);
     }
+
+    /// Dispatch a compute pass with the workgroup counts read from a buffer
+    /// (`glDispatchComputeIndirect`: three u32 words at `offset`).
+    pub fn dispatch_compute_indirect(
+        &mut self,
+        pipeline: &wgpu::ComputePipeline,
+        buffer: &wgpu::Buffer,
+        offset: u64,
+    ) {
+        self.pass = None;
+        let encoder = self
+            .encoder
+            .as_mut()
+            .expect("command encoder must exist for compute dispatch");
+        let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: None,
+            timestamp_writes: None,
+        });
+        compute_pass.set_pipeline(pipeline);
+        compute_pass.dispatch_workgroups_indirect(buffer, offset);
+    }
 }

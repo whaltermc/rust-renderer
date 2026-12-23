@@ -13,6 +13,7 @@ pub mod buffer;
 pub mod compat;
 pub mod context;
 pub mod device;
+mod geom;
 pub mod draw;
 pub mod formats;
 pub mod framebuffer;

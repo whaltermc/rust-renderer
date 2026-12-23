@@ -477,6 +477,116 @@ fn fixed_function_immediate_mode_lists_and_client_arrays() {
 }
 
 #[test]
+fn geometry_shader_point_expansion() {
+    context();
+    glMatrixMode(gl::PROJECTION);
+    glLoadIdentity();
+    glOrtho(0.0, W as f64, 0.0, H as f64, -1.0, 1.0);
+    glMatrixMode(gl::MODELVIEW);
+    glLoadIdentity();
+    clear(0.0, 0.0, 0.0);
+
+    let vs = "#version 450\nvoid main() { gl_Position = vec4(0.0); }\n";
+    let gs = "#version 450
+layout(points) in;
+layout(triangle_strip, max_vertices = 4) out;
+out vec4 g_color;
+void main() {
+    for (int i = 0; i < 4; i++) {
+        vec2 off = vec2((i == 1 || i == 3) ? 16.0 : 0.0, (i >= 2) ? 16.0 : 0.0);
+        // gl_Position is clip space: the test ortho maps (0..64) to (-1..1).
+        vec2 pos = vec2(16.0, 16.0) + off;
+        gl_Position = vec4(pos.x / 32.0 - 1.0, pos.y / 32.0 - 1.0, 0.0, 1.0);
+        g_color = vec4(1.0, float(i) / 3.0, 0.0, 1.0);
+        EmitVertex();
+    }
+    EndPrimitive();
+}
+";
+    let fs = "#version 450\nin vec4 g_color;\nout vec4 frag;\nvoid main() { frag = g_color; }\n";
+    let prog = glCreateProgram();
+    glAttachShader(prog, shader(gl::VERTEX_SHADER, vs));
+    glAttachShader(prog, shader(gl::GEOMETRY_SHADER, gs));
+    glAttachShader(prog, shader(gl::FRAGMENT_SHADER, fs));
+    glLinkProgram(prog);
+    let mut ok = 0;
+    unsafe { glGetProgramiv(prog, gl::LINK_STATUS, &mut ok) };
+    assert_eq!(ok, 1, "geometry program failed to link");
+    glUseProgram(prog);
+
+    // One input point expands to a 16x16 quad at (16,16)..(32,32).
+    let v: [f32; 3] = [0.0, 0.0, 0.0];
+    unsafe {
+        glEnableClientState(gl::VERTEX_ARRAY);
+        glVertexPointer(3, gl::FLOAT, 12, v.as_ptr().cast());
+    }
+    glDrawArrays(gl::POINTS, 0, 1);
+    // Center of the quad: red channel is 1, green interpolates, opaque.
+    let p = read(24, 24);
+    assert!(p[0] > 250 && p[3] > 250, "quad center: {p:?}");
+    assert_ne!(p, [0, 0, 0, 255], "quad did not render");
+    // Outside the quad stays background.
+    assert_color(8, 24, BLACK);
+    assert_no_error();
+}
+
+#[test]
+fn geometry_shader_triangle_pass_through() {
+    context();
+    glMatrixMode(gl::PROJECTION);
+    glLoadIdentity();
+    glOrtho(0.0, W as f64, 0.0, H as f64, -1.0, 1.0);
+    glMatrixMode(gl::MODELVIEW);
+    glLoadIdentity();
+    clear(0.0, 0.0, 0.0);
+
+    let vs = "#version 450
+layout(location = 0) in vec4 position;
+void main() { gl_Position = position; }
+";
+    // Passes each input vertex through, tinting the primitive green.
+    let gs = "#version 450
+layout(triangles) in;
+layout(triangle_strip, max_vertices = 3) out;
+out vec4 g_color;
+uniform vec4 tint;
+void main() {
+    for (int i = 0; i < 3; i++) {
+        gl_Position = gl_in[i].gl_Position;
+        g_color = tint;
+        EmitVertex();
+    }
+    EndPrimitive();
+}
+";
+    let fs = "#version 450\nin vec4 g_color;\nout vec4 frag;\nvoid main() { frag = g_color; }\n";
+    let prog = glCreateProgram();
+    glAttachShader(prog, shader(gl::VERTEX_SHADER, vs));
+    glAttachShader(prog, shader(gl::GEOMETRY_SHADER, gs));
+    glAttachShader(prog, shader(gl::FRAGMENT_SHADER, fs));
+    glLinkProgram(prog);
+    let mut ok = 0;
+    unsafe { glGetProgramiv(prog, gl::LINK_STATUS, &mut ok) };
+    assert_eq!(ok, 1, "geometry program failed to link");
+    glUseProgram(prog);
+    // Tint via the uniform.
+    let loc = location(prog, "tint");
+    glUniform4f(loc, 0.0, 1.0, 0.0, 1.0);
+
+    // One full-screen-ish triangle in clip space.
+    let tri: [[f32; 4]; 3] = [[-1.0, -1.0, 0.0, 1.0], [1.0, -1.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]];
+    unsafe {
+        glEnableClientState(gl::VERTEX_ARRAY);
+        glVertexPointer(4, gl::FLOAT, 16, tri.as_ptr().cast());
+    }
+    glDrawArrays(gl::TRIANGLES, 0, 3);
+    // Center of the triangle: tinted green.
+    let p = read(32, 24);
+    assert!(p[1] > 200 && p[0] < 50, "tint not applied: {p:?}");
+    assert_no_error();
+}
+
+#[test]
 fn fixed_function_lighting_and_texture_combine() {
     context();
     clear(0.0, 0.0, 0.0);

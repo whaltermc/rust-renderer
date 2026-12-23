@@ -103,6 +103,9 @@ pub struct DrawCaches {
     /// Buffers are dedicated (created via device.create_buffer) so they persist across
     /// frames; they are updated only when the source hash changes.
     converted_streams: FxHashMap<u64, (Vec<(wgpu::Buffer, u64, u64)>, Vec<u64>)>,
+    /// Geometry conversion: slot-expansion key → hidden buffer name holding the
+    /// expanded attribute data (see expand_geometry).
+    pub geom_expanded: FxHashMap<u64, u32>,
     atomics: Option<wgpu::Buffer>,
     frame: u64,
 }
@@ -116,6 +119,7 @@ impl DrawCaches {
             dummies: Default::default(),
             ranges: Default::default(),
             converted_streams: Default::default(),
+            geom_expanded: Default::default(),
             atomics: None,
             frame: 0,
         }
@@ -165,6 +169,13 @@ pub fn draw(c: &mut Context, s: &mut Shared, call: DrawCall) {
             return;
         };
         crate::compat::update_builtins(c, &mut exe);
+        let call = match expand_geometry(c, s, &exe, call) {
+            Ok(call) => call,
+            Err(e) => {
+                c.set_error(e);
+                return;
+            }
+        };
         let result = submit(c, s, &mut exe, call);
         if let Some(ShaderProgramObject::Program(p)) = s.programs.get_mut(program) {
             p.exe = Some(exe);
@@ -1494,6 +1505,161 @@ fn upload_indices(c: &mut Context, lowered: &[u32], base_vertex: i32, max_vertex
 }
 
 // ---------------------------------------------------------------------------------------------
+// Geometry conversion
+
+/// Hidden buffer names for converted geometry shaders start above any plausible
+/// application-generated name.
+const GEOM_NAME_BASE: u32 = 0xFF00_0000;
+
+fn hidden_buffer(s: &mut Shared, slot: u32, data: Vec<u8>) -> u32 {
+    let name = GEOM_NAME_BASE + slot;
+    // A fresh object avoids stale dedicated/stream state on reused names.
+    s.buffers.remove(name);
+    let buffer = s.buffers.get_or_create(name, crate::buffer::Buffer::default);
+    buffer.data = data;
+    buffer.version += 1;
+    name
+}
+
+/// Bytes one element of an attribute occupies in its buffer.
+fn attrib_span(format: &crate::vertex::AttribFormat) -> usize {
+    let scalar = match format.ty {
+        gl::BYTE | gl::UNSIGNED_BYTE => 1,
+        gl::SHORT | gl::UNSIGNED_SHORT | gl::HALF_FLOAT => 2,
+        gl::INT | gl::UNSIGNED_INT | gl::FLOAT => 4,
+        gl::DOUBLE => 8,
+        _ => 4,
+    };
+    format.size as usize * scalar
+}
+
+/// Rewrites a draw call whose program contains a converted geometry shader: every
+/// stream becomes slot-indexed (slot = one emitted output vertex), with generated
+/// per-slot corner / primitive-id / input-vertex streams feeding the converter's
+/// attributes. All data expansion happens on the CPU and is cached per source
+/// version, so repeated draws are upload-free.
+fn expand_geometry(c: &mut Context, s: &mut Shared, exe: &Executable, call: DrawCall) -> Result<DrawCall, u32> {
+    let info = match &exe.geometry {
+        Some(info) => info.clone(),
+        None => return Ok(call),
+    };
+    let in_per_prim = match info.in_mode {
+        crate::geom::InMode::Triangles => 3,
+        crate::geom::InMode::Points => 1,
+    };
+    if call.count == 0 || call.count as usize % in_per_prim as usize != 0 {
+        return Err(gl::INVALID_VALUE);
+    }
+    // Gather input vertex ids.
+    let input_vertices: Vec<u32> = match call.indices {
+        Indices::Arrays { first } => (first..first + call.count).collect(),
+        Indices::Elements { ty, offset } => {
+            let name = c.vao().element_buffer;
+            let size = indices::index_size(ty).ok_or(gl::INVALID_ENUM)?;
+            let buffer = s.buffers.get(name).ok_or(gl::INVALID_OPERATION)?;
+            let start = offset as usize;
+            let end = start + call.count as usize * size;
+            let bytes = buffer.data.get(start..end).ok_or(gl::INVALID_OPERATION)?;
+            match ty {
+                gl::UNSIGNED_INT => bytes.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect(),
+                gl::UNSIGNED_SHORT => {
+                    bytes.chunks_exact(2).map(|b| u16::from_le_bytes(b.try_into().unwrap()) as u32).collect()
+                }
+                _ => return Err(gl::INVALID_ENUM),
+            }
+        }
+        Indices::Client { .. } => return Err(gl::INVALID_OPERATION),
+    };
+    let prims = (call.count / in_per_prim) as usize;
+    let ipp = crate::geom::indices_per_prim(&info) as usize;
+    let out_total = prims * ipp;
+
+    // Slot -> (emit corner, input vertex id).
+    let mut corners: Vec<u32> = Vec::with_capacity(out_total);
+    let mut input_at: Vec<u32> = Vec::with_capacity(out_total);
+    for p in 0..prims as u32 {
+        match info.out_mode {
+            crate::geom::OutMode::Points => {
+                for k in 0..info.emits {
+                    corners.push(k);
+                    input_at.push(input_vertices[(p * in_per_prim) as usize]);
+                }
+            }
+            crate::geom::OutMode::TriangleStrip => {
+                let tris = info.emits.saturating_sub(2);
+                for t in 0..tris {
+                    // GL strip winding: odd triangles are emitted reversed.
+                    let (a, b, d): (u32, u32, u32) = if t % 2 == 0 {
+                        (t, t + 1, t + 2)
+                    } else {
+                        (t + 2, t + 1, t)
+                    };
+                    for k in [a, b, d] {
+                        corners.push(k);
+                        input_at.push(match info.in_mode {
+                            crate::geom::InMode::Triangles => input_vertices[(p * 3 + k.min(2)) as usize],
+                            crate::geom::InMode::Points => input_vertices[p as usize],
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let u32s = |v: &[u32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+    hidden_buffer(s, 0, u32s(&corners));
+    hidden_buffer(s, 1, u32s(&(0..out_total as u32).map(|s| s / ipp as u32).collect::<Vec<_>>()));
+    hidden_buffer(s, 2, u32s(&input_at));
+
+    // Expand every application attribute stream to slot order (cached per version).
+    for input in vertex_inputs(c, exe) {
+        let Some(a) = input.array else { continue };
+        if a.buffer >= GEOM_NAME_BASE {
+            continue;
+        }
+        let span = attrib_span(&a.format);
+        let mut expanded = Vec::with_capacity(out_total * span);
+        let version = s.buffers.get(a.buffer).map(|b| b.version).unwrap_or(0);
+        let key = (a.buffer as u64) << 32
+            | ((a.address as u64) ^ ((a.stride as u64) << 20) ^ ((span as u64) << 44) ^ (version << 8))
+            | ((out_total as u64) << 52);
+        if !c.caches.geom_expanded.contains_key(&key) {
+            for &v in &input_at {
+                let bytes = attrib_bytes(s, &a, v as usize, span)?;
+                expanded.extend_from_slice(&bytes);
+            }
+            let data = std::mem::take(&mut expanded);
+            hidden_buffer(s, 4 + input.location, data);
+            c.caches.geom_expanded.insert(key, 4 + input.location);
+        }
+    }
+    let _ = out_total;
+
+    Ok(DrawCall {
+        mode: match info.out_mode {
+            crate::geom::OutMode::Points => gl::POINTS,
+            crate::geom::OutMode::TriangleStrip => gl::TRIANGLES,
+        },
+        count: out_total as u32,
+        indices: Indices::Arrays { first: 0 },
+        base_vertex: 0,
+        instances: call.instances,
+    })
+}
+
+/// One element of `a` for input vertex `index`, from the buffer's CPU copy or client memory.
+fn attrib_bytes(s: &Shared, a: &ArraySource, index: usize, span: usize) -> Result<Vec<u8>, u32> {
+    if a.buffer != 0 {
+        let buffer = s.buffers.get(a.buffer).ok_or(gl::INVALID_OPERATION)?;
+        let start = a.address + index * a.stride as usize;
+        return Ok(buffer.data.get(start..start + span).ok_or(gl::INVALID_OPERATION)?.to_vec());
+    }
+    // SAFETY: GL requires client arrays to cover every referenced vertex.
+    let ptr = a.address as *const u8;
+    Ok(unsafe { std::slice::from_raw_parts(ptr.add(index * a.stride as usize), span) }.to_vec())
+}
+
+// ---------------------------------------------------------------------------------------------
 // Vertex streams
 
 #[derive(Clone, Copy)]
@@ -1535,6 +1701,39 @@ fn vertex_inputs(c: &Context, exe: &Executable) -> Vec<Input> {
             let i = location as usize;
             if i >= crate::state::MAX_VERTEX_ATTRIBS {
                 continue;
+            }
+            // Geometry-conversion streams are generated per draw (see expand_geometry).
+            if exe.geometry.is_some() {
+                let slot = match var.name.as_str() {
+                    crate::geom::CORNER_VAR => Some(0),
+                    crate::geom::PRIM_VAR => Some(1),
+                    "rustgl_vertex" => Some(2),
+                    _ => None,
+                };
+                if let Some(slot) = slot {
+                    out.push(Input {
+                        location,
+                        kind,
+                        components,
+                        array: Some(ArraySource {
+                            format: crate::vertex::AttribFormat {
+                                size: 1,
+                                ty: gl::UNSIGNED_INT,
+                                normalized: false,
+                                integer: true,
+                                bgra: false,
+                                relative_offset: 0,
+                                binding: 0,
+                            },
+                            buffer: GEOM_NAME_BASE + slot,
+                            address: 0,
+                            stride: 4,
+                            divisor: 0,
+                        }),
+                        constant: [0; 16],
+                    });
+                    continue;
+                }
             }
             let array = vao.is_enabled(i).then(|| {
                 let format = vao.attribs[i];

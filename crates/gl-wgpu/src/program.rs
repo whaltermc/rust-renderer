@@ -80,6 +80,9 @@ pub struct Executable {
     pub pipelines: FxHashMap<PipelineKey, Option<wgpu::RenderPipeline>>,
     /// Compute pipelines keyed by (workgroup_size_x, workgroup_size_y, workgroup_size_z).
     pub compute_pipelines: FxHashMap<(u32, u32, u32), Option<wgpu::ComputePipeline>>,
+    /// Present when a geometry shader was folded into the vertex stage: the draw
+    /// path must expand the vertex stream per output slot (see geom.rs).
+    pub geometry: Option<crate::geom::GeometryInfo>,
 }
 
 pub fn shader_stage(kind: u32) -> Option<Stage> {
@@ -157,16 +160,18 @@ pub fn build(
     attrib_bindings: &[(String, u32)],
     frag_bindings: &[(String, u32, u32)],
 ) -> Result<Box<Executable>, String> {
-    if sources
-        .iter()
-        .any(|(s, _)| matches!(s, Stage::Geometry | Stage::TessControl | Stage::TessEval))
-    {
-        return Err("geometry and tessellation shaders are not supported by the wgpu backend".into());
+    // Geometry shaders are folded into the vertex stage (see geom.rs); tessellation
+    // has no static equivalent and stays rejected.
+    if sources.iter().any(|(s, _)| matches!(s, Stage::TessControl | Stage::TessEval)) {
+        return Err("tessellation shaders are not supported by the wgpu backend".into());
     }
+    let mut geometry_info = None;
 
     let is_compute_only = sources.iter().all(|(s, _)| *s == Stage::Compute);
 
     let mut sources = sources.to_vec();
+    // Keeps converted sources alive for the rest of the function.
+    let mut owned_sources: Vec<(Stage, String)> = Vec::new();
     if !is_compute_only {
         if !sources.iter().any(|(s, _)| *s == Stage::Vertex) {
             sources.push((Stage::Vertex, FIXED_VERTEX));
@@ -174,6 +179,30 @@ pub fn build(
         if !sources.iter().any(|(s, _)| *s == Stage::Fragment) {
             // wgpu needs a fragment stage whenever there are color attachments.
             sources.push((Stage::Fragment, "#version 330 core\nvoid main() {}\n"));
+        }
+        // Fold a geometry shader into the vertex stage: glslang then compiles a plain
+        // vertex shader, and the draw path expands the vertex stream per output slot.
+        if let Some(gs_at) = sources.iter().position(|(s, _)| *s == Stage::Geometry) {
+            let (_, gs_source) = sources[gs_at];
+            let Some(vs_at) = sources.iter().position(|(s, _)| *s == Stage::Vertex) else {
+                return Err("geometry shader requires a vertex shader".into());
+            };
+            let vs_source = sources[vs_at].1;
+            let (combined, info) = crate::geom::convert(vs_source, gs_source)?;
+            owned_sources = sources
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != gs_at)
+                .map(|(i, (s, src))| {
+                    if *s == Stage::Vertex {
+                        (Stage::Vertex, combined.clone())
+                    } else {
+                        (*s, (*src).to_string())
+                    }
+                })
+                .collect();
+            sources = owned_sources.iter().map(|(s, src)| (*s, src.as_str())).collect();
+            geometry_info = Some(info);
         }
     }
     // Hash sources + bindings for linked-cache lookup.
@@ -266,6 +295,7 @@ pub fn build(
             layouts: Default::default(),
             pipelines: Default::default(),
             compute_pipelines: Default::default(),
+            geometry: None,
         }));
     }
     let Some(vs) = vs else {
@@ -292,6 +322,16 @@ pub fn build(
     }
     let uploaded = vec![None; uniform_data.len()];
     let builtins = linked.builtins.iter().map(|u| crate::compat::classify(&u.name)).collect();
+    // Resolve the converter's attribute locations from the linked program.
+    if let Some(info) = geometry_info.as_mut() {
+        for input in &linked.inputs {
+            if input.name == crate::geom::CORNER_VAR {
+                info.corner_attrib = input.location;
+            } else if input.name == crate::geom::PRIM_VAR {
+                info.prim_attrib = Some(input.location);
+            }
+        }
+    }
     Ok(Box::new(Executable {
         serial: next_version(),
         linked,
@@ -308,6 +348,7 @@ pub fn build(
         layouts: Default::default(),
         pipelines: Default::default(),
         compute_pipelines: Default::default(),
+        geometry: geometry_info,
     }))
 }
 
