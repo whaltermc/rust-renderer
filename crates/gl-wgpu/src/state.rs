@@ -7,6 +7,7 @@ pub const TEXTURE_TARGETS: usize = 11;
 pub const MAX_DRAW_BUFFERS: usize = 8;
 pub const MAX_VERTEX_ATTRIBS: usize = 16;
 pub const MAX_UNIFORM_BINDINGS: usize = 84;
+pub const MAX_STORAGE_BINDINGS: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Blend {
@@ -197,6 +198,7 @@ pub struct State {
     /// Bindings for targets with no behaviour here (transform feedback, indirect, ...).
     pub other_buffers: rustc_hash::FxHashMap<u32, u32>,
     pub uniform_bindings: Box<[IndexedBinding; MAX_UNIFORM_BINDINGS]>,
+    pub storage_bindings: [IndexedBinding; MAX_STORAGE_BINDINGS],
     pub atomic_bindings: [IndexedBinding; 8],
 
     pub program: u32,
@@ -250,6 +252,7 @@ impl Default for State {
             texture_buffer: 0,
             other_buffers: Default::default(),
             uniform_bindings: Box::new([IndexedBinding::default(); MAX_UNIFORM_BINDINGS]),
+            storage_bindings: [IndexedBinding::default(); MAX_STORAGE_BINDINGS],
             atomic_bindings: [IndexedBinding::default(); 8],
             program: 0,
             vao: 0,

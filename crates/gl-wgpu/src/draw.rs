@@ -103,9 +103,10 @@ pub struct DrawCaches {
     /// Buffers are dedicated (created via device.create_buffer) so they persist across
     /// frames; they are updated only when the source hash changes.
     converted_streams: FxHashMap<u64, (Vec<(wgpu::Buffer, u64, u64)>, Vec<u64>)>,
-    /// Geometry conversion: slot-expansion key → hidden buffer name holding the
-    /// expanded attribute data (see expand_geometry).
-    pub geom_expanded: FxHashMap<u64, u32>,
+    /// Geometry conversion: hidden buffer slot → hash key currently stored in that slot
+    /// (see expand_geometry). Only skipping upload when the *slot itself* holds this exact
+    /// key prevents a second draw from overwriting the slot and causing stale replays.
+    pub geom_expanded: FxHashMap<u32, u64>,
     atomics: Option<wgpu::Buffer>,
     frame: u64,
 }
@@ -137,8 +138,10 @@ impl DrawCaches {
         if self.samplers.len() > 1000 {
             self.samplers.clear();
         }
-        // Converted stream buffers are dedicated and persist across frames; they are
-        // updated only when the source data hash changes.
+        // Bound converted-stream cache memory across chunk reloads and world changes.
+        if self.converted_streams.len() > 512 {
+            self.converted_streams.clear();
+        }
     }
 
     /// Releases references to textures (after deletions).
@@ -1623,14 +1626,15 @@ fn expand_geometry(c: &mut Context, s: &mut Shared, exe: &Executable, call: Draw
         let key = (a.buffer as u64) << 32
             | ((a.address as u64) ^ ((a.stride as u64) << 20) ^ ((span as u64) << 44) ^ (version << 8))
             | ((out_total as u64) << 52);
-        if !c.caches.geom_expanded.contains_key(&key) {
+        let slot = 4 + input.location;
+        if c.caches.geom_expanded.get(&slot) != Some(&key) {
             for &v in &input_at {
                 let bytes = attrib_bytes(s, &a, v as usize, span)?;
                 expanded.extend_from_slice(&bytes);
             }
             let data = std::mem::take(&mut expanded);
-            hidden_buffer(s, 4 + input.location, data);
-            c.caches.geom_expanded.insert(key, 4 + input.location);
+            hidden_buffer(s, slot, data);
+            c.caches.geom_expanded.insert(slot, key);
         }
     }
     let _ = out_total;
@@ -2030,17 +2034,17 @@ fn realize_streams(
     plan: &Plan,
     instances: u32,
 ) -> Result<Vec<(wgpu::Buffer, u64, u64)>, u32> {
-    // Only cache streams whose identity is stable. Buffer-backed sources carry a
-    // version, but raw client pointers and constant values do not: allocator
-    // reuse hands a freed display-list batch's address to the next draw's
-    // vertices, and constants (the current color) differ per draw — caching
-    // those replayed stale data (wrong colors, vanishing immediate-mode draws).
-    // The uncached paths just re-upload; they are the immediate-mode minority.
-    let cacheable = streams.iter().all(|stream| match &stream.source {
-        StreamSource::Buffer { .. } => true,
-        StreamSource::Converted { attributes } => attributes.iter().all(|(a, _)| a.buffer != 0),
-        _ => false,
-    });
+    // Only cache converted buffer-backed streams. `StreamSource::Buffer` is already
+    // cached inside `Buffer::realize` (caching it here only hashes/clones and keeps
+    // deleted buffers alive). Raw client pointers and constants have unstable identity:
+    // allocator reuse hands a freed display-list batch's address to the next draw, and
+    // constants (the current color) differ per draw.
+    let cacheable = streams.iter().any(|st| matches!(st.source, StreamSource::Converted { .. }))
+        && streams.iter().all(|stream| match &stream.source {
+            StreamSource::Buffer { .. } => true,
+            StreamSource::Converted { attributes } => attributes.iter().all(|(a, _)| a.buffer != 0),
+            _ => false,
+        });
     let cache_key = cacheable.then(|| {
         let mut hasher = FxHasher::default();
         for stream in streams {
@@ -2063,9 +2067,7 @@ fn realize_streams(
     let needed_sizes: Vec<u64> = streams
         .iter()
         .zip(&elements_per_stream)
-        .map(|(stream, elements)| {
-            (elements - 1) * stream.layout.stride + stream.end
-        })
+        .map(|(stream, elements)| (elements - 1) * stream.layout.stride + stream.end)
         .collect();
 
     if let Some(cache_key) = cache_key {
@@ -2110,7 +2112,8 @@ fn realize_streams(
                 let length = ((elements - 1) * stride + *span as u64) as usize;
                 // SAFETY: GL requires client arrays to cover every referenced vertex.
                 let data = unsafe { std::slice::from_raw_parts(*base as *const u8, length) };
-                dedicate_buffer(c, data, 0)?
+                let (buf, offset) = c.frame.upload_padded(data, length as u64);
+                (buf, offset, length as u64)
             }
             StreamSource::Converted { attributes } => {
                 let mut data = Vec::with_capacity((elements * stride) as usize);
@@ -2123,17 +2126,25 @@ fn realize_streams(
                     }
                 }
                 let needed = (elements - 1) * stride + stream.end;
-                dedicate_buffer(c, &data, needed)?
+                if cacheable {
+                    dedicate_buffer(c, &data, needed)?
+                } else {
+                    let size = needed.max(data.len() as u64);
+                    let (buf, offset) = c.frame.upload_padded(&data, size);
+                    (buf, offset, size)
+                }
             }
             StreamSource::Constant(data) => {
                 let data = data.repeat(instances as usize);
-                dedicate_buffer(c, &data, 0)?
+                let size = data.len() as u64;
+                let (buf, offset) = c.frame.upload_padded(&data, size);
+                (buf, offset, size)
             }
         };
         out.push(bound);
     }
 
-    // Store in cache for reuse next frame (only for stable-identity streams).
+    // Store in cache for reuse next frame (only for stable-identity converted streams).
     if let Some(cache_key) = cache_key {
         let sizes: Vec<u64> = out.iter().map(|(_, _, s)| *s).collect();
         c.caches.converted_streams.insert(cache_key, (out.clone(), sizes));

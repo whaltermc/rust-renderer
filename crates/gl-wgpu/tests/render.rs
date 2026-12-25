@@ -659,3 +659,78 @@ void main() { gl_FragColor = tint * vec4(gl_Fog.color.rgb, 1.0); }
     assert_color(4, 4, BLACK);
     assert_no_error();
 }
+
+#[test]
+fn compute_dispatch_without_prior_render_pass() {
+    context();
+    let cs = "#version 430 core
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+void main() {}
+";
+    let shader = shader(gl::COMPUTE_SHADER, cs);
+    let prog = glCreateProgram();
+    glAttachShader(prog, shader);
+    glLinkProgram(prog);
+    let mut linked = 0;
+    unsafe { glGetProgramiv(prog, gl::LINK_STATUS, &mut linked) };
+    assert_eq!(linked, 1, "compute program failed to link");
+    glUseProgram(prog);
+
+    // Direct dispatch before any render pass creates an encoder.
+    glDispatchCompute(1, 1, 1);
+
+    // Indirect dispatch requires wgpu::BufferUsages::INDIRECT on the buffer.
+    let mut buf = 0;
+    let counts = [1u32, 1, 1];
+    unsafe {
+        glGenBuffers(1, &mut buf);
+        glBindBuffer(gl::DISPATCH_INDIRECT_BUFFER, buf);
+        glBufferData(
+            gl::DISPATCH_INDIRECT_BUFFER,
+            std::mem::size_of_val(&counts) as isize,
+            counts.as_ptr().cast(),
+            gl::STATIC_DRAW,
+        );
+    }
+    glDispatchComputeIndirect(0);
+    glFinish();
+    assert_no_error();
+}
+
+#[test]
+fn ssbo_indexed_bindings_round_trip() {
+    context();
+    let mut max_bindings = 0;
+    unsafe { glGetIntegerv(gl::MAX_SHADER_STORAGE_BUFFER_BINDINGS, &mut max_bindings) };
+    assert!(max_bindings >= 8, "unexpected MAX_SHADER_STORAGE_BUFFER_BINDINGS: {max_bindings}");
+
+    let mut buf = 0;
+    let data = [0u8; 256];
+    unsafe {
+        glGenBuffers(1, &mut buf);
+        glBindBuffer(gl::SHADER_STORAGE_BUFFER, buf);
+        glBufferData(gl::SHADER_STORAGE_BUFFER, data.len() as isize, data.as_ptr().cast(), gl::STATIC_DRAW);
+    }
+    glBindBufferRange(gl::SHADER_STORAGE_BUFFER, 2, buf, 64, 128);
+
+    let mut bound = 0i32;
+    let mut start = 0i64;
+    let mut size = 0i64;
+    unsafe {
+        glGetIntegeri_v(gl::SHADER_STORAGE_BUFFER_BINDING, 2, &mut bound);
+        glGetInteger64i_v(gl::SHADER_STORAGE_BUFFER_START, 2, &mut start);
+        glGetInteger64i_v(gl::SHADER_STORAGE_BUFFER_SIZE, 2, &mut size);
+    }
+    assert_eq!(bound as u32, buf);
+    assert_eq!(start, 64);
+    assert_eq!(size, 128);
+
+    // Deleting the buffer must clear its indexed SSBO slot.
+    unsafe {
+        glDeleteBuffers(1, &buf);
+        glGetIntegeri_v(gl::SHADER_STORAGE_BUFFER_BINDING, 2, &mut bound);
+    }
+    assert_eq!(bound, 0);
+    assert_no_error();
+}
+

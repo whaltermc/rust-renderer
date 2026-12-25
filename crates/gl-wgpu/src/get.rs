@@ -170,6 +170,9 @@ fn indexed(c: &Context, pname: u32, index: u32) -> Option<Value> {
         gl::UNIFORM_BUFFER_BINDING => int(binding(c.state.uniform_bindings.as_slice())?.buffer.into()),
         gl::UNIFORM_BUFFER_START => int(binding(c.state.uniform_bindings.as_slice())?.offset as i64),
         gl::UNIFORM_BUFFER_SIZE => int(binding(c.state.uniform_bindings.as_slice())?.size as i64),
+        gl::SHADER_STORAGE_BUFFER_BINDING => int(binding(c.state.storage_bindings.as_slice())?.buffer.into()),
+        gl::SHADER_STORAGE_BUFFER_START => int(binding(c.state.storage_bindings.as_slice())?.offset as i64),
+        gl::SHADER_STORAGE_BUFFER_SIZE => int(binding(c.state.storage_bindings.as_slice())?.size as i64),
         gl::COLOR_WRITEMASK => {
             let m = c.state.color_mask.get(i)?;
             ints(m.map(i64::from))
@@ -237,6 +240,7 @@ pub fn get(c: &mut Context, s: &Shared, pname: u32) -> Option<Value> {
         gl::MAX_INTEGER_SAMPLES => int(1),
         gl::MAX_SAMPLE_MASK_WORDS => int(1),
         gl::MAX_UNIFORM_BUFFER_BINDINGS => int(crate::state::MAX_UNIFORM_BINDINGS as i64),
+        gl::MAX_SHADER_STORAGE_BUFFER_BINDINGS => int(crate::state::MAX_STORAGE_BINDINGS as i64),
         gl::MAX_UNIFORM_BLOCK_SIZE => int(limits.max_uniform_buffer_binding_size as i64),
         gl::MAX_VERTEX_UNIFORM_BLOCKS | gl::MAX_FRAGMENT_UNIFORM_BLOCKS | gl::MAX_GEOMETRY_UNIFORM_BLOCKS => int(12),
         gl::MAX_COMBINED_UNIFORM_BLOCKS => int(36),

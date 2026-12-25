@@ -171,7 +171,7 @@ pub fn build(
 
     let mut sources = sources.to_vec();
     // Keeps converted sources alive for the rest of the function.
-    let mut owned_sources: Vec<(Stage, String)> = Vec::new();
+    let owned_sources: Vec<(Stage, String)>;
     if !is_compute_only {
         if !sources.iter().any(|(s, _)| *s == Stage::Vertex) {
             sources.push((Stage::Vertex, FIXED_VERTEX));
@@ -193,7 +193,7 @@ pub fn build(
                 .iter()
                 .enumerate()
                 .filter(|(i, _)| *i != gs_at)
-                .map(|(i, (s, src))| {
+                .map(|(_, (s, src))| {
                     if *s == Stage::Vertex {
                         (Stage::Vertex, combined.clone())
                     } else {

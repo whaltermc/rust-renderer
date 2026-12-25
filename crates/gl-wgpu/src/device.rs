@@ -131,6 +131,11 @@ fn wanted_features() -> wgpu::Features {
         | F::INDIRECT_FIRST_INSTANCE
         | F::VERTEX_WRITABLE_STORAGE
         | F::PRIMITIVE_INDEX
+        | F::SHADER_INT64
+        | F::SHADER_F64
+        | F::MULTI_DRAW_INDIRECT_COUNT
+        | F::CLEAR_TEXTURE
+        | F::PARTIALLY_BOUND_BINDING_ARRAY
 }
 
 fn create() -> Result<Gpu, String> {

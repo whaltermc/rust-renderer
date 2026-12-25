@@ -11,6 +11,8 @@ use crate::framebuffer::Targets;
 pub const BUFFER_USAGES: wgpu::BufferUsages = wgpu::BufferUsages::VERTEX
     .union(wgpu::BufferUsages::INDEX)
     .union(wgpu::BufferUsages::UNIFORM)
+    .union(wgpu::BufferUsages::STORAGE)
+    .union(wgpu::BufferUsages::INDIRECT)
     .union(wgpu::BufferUsages::COPY_SRC)
     .union(wgpu::BufferUsages::COPY_DST);
 
@@ -296,10 +298,10 @@ impl Frame {
         z: u32,
     ) {
         self.pass = None;
+        let device = &self.gpu.device;
         let encoder = self
             .encoder
-            .as_mut()
-            .expect("command encoder must exist for compute dispatch");
+            .get_or_insert_with(|| device.create_command_encoder(&Default::default()));
         let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: None,
             timestamp_writes: None,
@@ -317,10 +319,10 @@ impl Frame {
         offset: u64,
     ) {
         self.pass = None;
+        let device = &self.gpu.device;
         let encoder = self
             .encoder
-            .as_mut()
-            .expect("command encoder must exist for compute dispatch");
+            .get_or_insert_with(|| device.create_command_encoder(&Default::default()));
         let mut compute_pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: None,
             timestamp_writes: None,

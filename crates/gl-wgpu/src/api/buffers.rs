@@ -95,7 +95,12 @@ pub unsafe extern "C" fn glDeleteBuffers(n: i32, buffers: *const u32) {
                 }
             }
             state.other_buffers.retain(|_, b| *b != name);
-            for u in state.uniform_bindings.iter_mut().chain(state.atomic_bindings.iter_mut()) {
+            for u in state
+                .uniform_bindings
+                .iter_mut()
+                .chain(state.storage_bindings.iter_mut())
+                .chain(state.atomic_bindings.iter_mut())
+            {
                 if u.buffer == name {
                     *u = IndexedBinding::default();
                 }
@@ -147,8 +152,9 @@ fn bind_indexed(target: u32, index: u32, buffer: u32, offset: isize, size: isize
         };
         let slot = match target {
             gl::UNIFORM_BUFFER => c.state.uniform_bindings.get_mut(index as usize),
+            gl::SHADER_STORAGE_BUFFER => c.state.storage_bindings.get_mut(index as usize),
             gl::ATOMIC_COUNTER_BUFFER => c.state.atomic_bindings.get_mut(index as usize),
-            gl::TRANSFORM_FEEDBACK_BUFFER | gl::SHADER_STORAGE_BUFFER => {
+            gl::TRANSFORM_FEEDBACK_BUFFER => {
                 set_binding(c, target, buffer);
                 return;
             }
