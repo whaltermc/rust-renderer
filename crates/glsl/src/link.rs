@@ -106,6 +106,17 @@ pub struct SamplerInfo {
     pub initial_unit: u32,
 }
 
+#[derive(Clone, Debug)]
+pub struct StorageBlockInfo {
+    pub name: String,
+    /// Initial `layout(binding = N)` value (0 if unspecified).
+    pub binding: u32,
+    /// Dense binding index in descriptor set 2.
+    pub vk_binding: u32,
+    pub stage_mask: u32,
+    pub readonly: bool,
+}
+
 #[derive(Debug)]
 pub struct Linked {
     pub stages: Vec<(Stage, Vec<u32>)>,
@@ -117,9 +128,10 @@ pub struct Linked {
     /// Renderer-supplied uniforms (fixed-function state used by compatibility shaders).
     pub builtins: Vec<Uniform>,
     pub blocks: Vec<BlockInfo>,
+    pub storage_blocks: Vec<StorageBlockInfo>,
     pub defaults: Vec<DefaultBlock>,
     pub samplers: Vec<SamplerInfo>,
-    /// Stages (bit = stage index) using the atomic-counter storage buffer at set 2.
+    /// Stages (bit = stage index) using storage/atomic-counter buffers at set 2.
     pub atomics_mask: u32,
     pub flat_inputs: bool,
 }
@@ -673,6 +685,7 @@ pub fn link(sources: &[(Stage, &str)], options: &LinkOptions) -> Result<Linked, 
     let mut uniforms: Vec<Uniform> = Vec::new();
     let mut builtins: Vec<Uniform> = Vec::new();
     let mut blocks: Vec<BlockInfo> = Vec::new();
+    let mut storage_blocks: Vec<StorageBlockInfo> = Vec::new();
     let mut defaults = Vec::new();
     let mut samplers: Vec<SamplerInfo> = Vec::new();
     let mut atomics_mask = 0;
@@ -689,9 +702,34 @@ pub fn link(sources: &[(Stage, &str)], options: &LinkOptions) -> Result<Linked, 
             if class == spirv::SC_STORAGE_BUFFER
                 || (class == spirv::SC_UNIFORM && info.decoration(ty, dec::BUFFER_BLOCK).is_some())
             {
+                let (block_ty, _) = match info.types.get(&ty) {
+                    Some(Type::Array { elem, .. }) => (*elem, 1),
+                    _ => (ty, 1),
+                };
+                let block_name = info.name(block_ty).to_string();
+                let binding = explicit
+                    .binding
+                    .get(&block_name)
+                    .copied()
+                    .or_else(|| info.decoration(var, dec::BINDING))
+                    .unwrap_or(0);
+                let index = if let Some(i) = storage_blocks.iter().position(|b| b.name == block_name) {
+                    storage_blocks[i].stage_mask |= stage_bit;
+                    i
+                } else {
+                    let i = storage_blocks.len();
+                    storage_blocks.push(StorageBlockInfo {
+                        name: block_name,
+                        binding,
+                        vk_binding: i as u32,
+                        stage_mask: stage_bit,
+                        readonly: false,
+                    });
+                    i
+                };
                 atomics_mask |= stage_bit;
                 sm.module.set_decoration(var, dec::DESCRIPTOR_SET, 2);
-                sm.module.set_decoration(var, dec::BINDING, 0);
+                sm.module.set_decoration(var, dec::BINDING, storage_blocks[index].vk_binding);
                 continue;
             }
             if class != spirv::SC_UNIFORM {
@@ -894,6 +932,7 @@ pub fn link(sources: &[(Stage, &str)], options: &LinkOptions) -> Result<Linked, 
         uniforms,
         builtins,
         blocks,
+        storage_blocks,
         defaults,
         samplers,
         atomics_mask,

@@ -293,6 +293,7 @@ impl Frame {
     pub fn dispatch_compute(
         &mut self,
         pipeline: &wgpu::ComputePipeline,
+        bind_groups: &[(u32, wgpu::BindGroup)],
         x: u32,
         y: u32,
         z: u32,
@@ -307,6 +308,9 @@ impl Frame {
             timestamp_writes: None,
         });
         compute_pass.set_pipeline(pipeline);
+        for (slot, bg) in bind_groups {
+            compute_pass.set_bind_group(*slot, bg, &[]);
+        }
         compute_pass.dispatch_workgroups(x, y, z);
     }
 
@@ -315,6 +319,7 @@ impl Frame {
     pub fn dispatch_compute_indirect(
         &mut self,
         pipeline: &wgpu::ComputePipeline,
+        bind_groups: &[(u32, wgpu::BindGroup)],
         buffer: &wgpu::Buffer,
         offset: u64,
     ) {
@@ -328,6 +333,9 @@ impl Frame {
             timestamp_writes: None,
         });
         compute_pass.set_pipeline(pipeline);
+        for (slot, bg) in bind_groups {
+            compute_pass.set_bind_group(*slot, bg, &[]);
+        }
         compute_pass.dispatch_workgroups_indirect(buffer, offset);
     }
 }

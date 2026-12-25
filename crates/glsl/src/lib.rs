@@ -10,7 +10,8 @@ pub mod preprocess;
 pub mod spirv;
 
 pub use link::{
-    link, BlockInfo, DefaultBlock, IoVar, LinkOptions, Linked, SamplerDim, SamplerInfo, Slot, Uniform,
+    link, BlockInfo, DefaultBlock, IoVar, LinkOptions, Linked, SamplerDim, SamplerInfo, Slot,
+    StorageBlockInfo, Uniform,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

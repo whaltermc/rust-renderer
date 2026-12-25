@@ -7,7 +7,6 @@ use crate::compat;
 use crate::consts as gl;
 use crate::context::{self, Context};
 use crate::get::{self, Value};
-use crate::program::ShaderProgramObject;
 
 fn set_cap(c: &mut Context, cap: u32, on: bool) {
     if compat::set_cap(c, cap, on) {
@@ -477,45 +476,15 @@ pub extern "C" fn glFinish() {
 #[no_mangle]
 pub extern "C" fn glDispatchCompute(num_groups_x: u32, num_groups_y: u32, num_groups_z: u32) {
     with(|c, s| {
-        let Some(pipeline) = compute_pipeline(c, s) else {
-            return c.set_error(gl::INVALID_OPERATION);
-        };
-        c.frame.dispatch_compute(&pipeline, num_groups_x, num_groups_y, num_groups_z);
+        if let Err(e) = crate::draw::dispatch_compute(c, s, None, num_groups_x, num_groups_y, num_groups_z) {
+            c.set_error(e);
+        }
     });
-}
-
-/// Builds (or fetches from the program's cache) the compute pipeline for the current
-/// program's compute shader. Returns `None` when no program / no compute shader exists.
-fn compute_pipeline(c: &mut Context, s: &mut crate::context::Shared) -> Option<wgpu::ComputePipeline> {
-    let program = c.state.program;
-    if program == 0 {
-        return None;
-    }
-    let gpu = c.gpu.clone();
-    let Some(ShaderProgramObject::Program(p)) = s.programs.get_mut(program) else {
-        return None;
-    };
-    let Some(exe) = p.exe.as_deref_mut() else {
-        return None;
-    };
-    if exe.cs.is_none() {
-        return None;
-    }
-    // One compute pipeline per program: the workgroup size lives in the shader source.
-    if let Some(cached) = exe.compute_pipelines.get(&(0, 0, 0)) {
-        return cached.clone();
-    }
-    let built = crate::draw::create_compute_pipeline(&gpu, exe);
-    exe.compute_pipelines.insert((0, 0, 0), built.clone());
-    built
 }
 
 #[no_mangle]
 pub extern "C" fn glDispatchComputeIndirect(indirect: isize) {
     with(|c, s| {
-        let Some(pipeline) = compute_pipeline(c, s) else {
-            return c.set_error(gl::INVALID_OPERATION);
-        };
         // `indirect` is a byte offset into the buffer bound to DISPATCH_INDIRECT_BUFFER;
         // the three u32 words there are the workgroup counts.
         let name = c.state.other_buffers.get(&gl::DISPATCH_INDIRECT_BUFFER).copied().unwrap_or(0);
@@ -526,8 +495,9 @@ pub extern "C" fn glDispatchComputeIndirect(indirect: isize) {
             return c.set_error(gl::INVALID_VALUE);
         }
         let (gpu_buffer, base) = buffer.realize(&mut c.frame);
-        c.frame
-            .dispatch_compute_indirect(&pipeline, &gpu_buffer, base + indirect as u64);
+        if let Err(e) = crate::draw::dispatch_compute(c, s, Some((gpu_buffer, base + indirect as u64)), 0, 0, 0) {
+            c.set_error(e);
+        }
     });
 }
 

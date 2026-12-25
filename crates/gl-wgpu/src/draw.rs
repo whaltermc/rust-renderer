@@ -286,7 +286,7 @@ pub fn submit(c: &mut Context, s: &mut Shared, exe: &mut Executable, call: DrawC
     };
     let uniform_group = uniform_bind_group(c, &layouts, &uniforms);
     let texture_group = texture_bind_group(c, &layouts, &textures);
-    let atomics_group = atomics_bind_group(c, exe, &layouts);
+    let atomics_group = atomics_bind_group(c, s, exe, &layouts);
 
     // Fixed-function state that lives in the pass.
     let state = &c.state;
@@ -791,7 +791,39 @@ fn create_layouts(gpu: &Gpu, exe: &Executable, textures: &[TextureBinding]) -> L
         })
     };
     let mut groups = vec![layout(&uniform_layout_entries), layout(&texture_entries)];
-    if exe.linked.atomics_mask != 0 {
+    if !exe.linked.storage_blocks.is_empty() {
+        let storage_entries: Vec<wgpu::BindGroupLayoutEntry> = exe
+            .linked
+            .storage_blocks
+            .iter()
+            .map(|sb| {
+                let mut visibility = wgpu::ShaderStages::empty();
+                if sb.stage_mask & 1 != 0 {
+                    visibility |= wgpu::ShaderStages::VERTEX;
+                }
+                if sb.stage_mask & (1 << 4) != 0 {
+                    visibility |= wgpu::ShaderStages::FRAGMENT;
+                }
+                if sb.stage_mask & (1 << 5) != 0 {
+                    visibility |= wgpu::ShaderStages::COMPUTE;
+                }
+                if visibility.is_empty() {
+                    visibility = both;
+                }
+                wgpu::BindGroupLayoutEntry {
+                    binding: sb.vk_binding,
+                    visibility,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: sb.readonly },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }
+            })
+            .collect();
+        groups.push(layout(&storage_entries));
+    } else if exe.linked.atomics_mask != 0 {
         let mut visibility = wgpu::ShaderStages::empty();
         if exe.linked.atomics_mask & 1 != 0 {
             visibility |= wgpu::ShaderStages::VERTEX;
@@ -972,27 +1004,82 @@ fn layouts_texture_bindings(count: usize) -> Vec<u32> {
     (0..count as u32).map(|i| i * 2).collect()
 }
 
-fn atomics_bind_group(c: &mut Context, exe: &Executable, layouts: &LayoutRef) -> Option<wgpu::BindGroup> {
-    if exe.linked.atomics_mask == 0 {
+fn atomics_bind_group(c: &mut Context, s: &mut Shared, exe: &Executable, layouts: &LayoutRef) -> Option<wgpu::BindGroup> {
+    if exe.linked.storage_blocks.is_empty() && exe.linked.atomics_mask == 0 {
         return None;
     }
     let layout = layouts.groups.get(2)?.as_ref()?;
     let device = &c.gpu.device;
-    let buffer = c.caches.atomics.get_or_insert_with(|| {
-        device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("atomic counters"),
-            size: 4096,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
+    if exe.linked.storage_blocks.is_empty() {
+        let buffer = c.caches.atomics.get_or_insert_with(|| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("atomic counters"),
+                size: 4096,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            })
+        });
+        return Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        }));
+    }
+
+    let dummy = c
+        .caches
+        .atomics
+        .get_or_insert_with(|| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("atomic counters"),
+                size: 4096,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            })
         })
-    });
+        .clone();
+
+    let mut resources: Vec<(u32, wgpu::Buffer, u64, Option<NonZeroU64>)> =
+        Vec::with_capacity(exe.linked.storage_blocks.len());
+    for sb in &exe.linked.storage_blocks {
+        let slot = c.state.storage_bindings.get(sb.binding as usize).copied();
+        if let Some(binding) = slot.filter(|b| b.buffer != 0) {
+            if let Some(buf) = s.buffers.get_mut(binding.buffer) {
+                let total = padded_size(buf.data.len());
+                let (gpu_buf, base) = buf.realize_dedicated(&mut c.frame);
+                if !sb.readonly {
+                    buf.gpu_dirty = true;
+                }
+                let offset = base + binding.offset as u64;
+                let size = if binding.size > 0 {
+                    NonZeroU64::new((binding.size as u64).min(total.saturating_sub(binding.offset as u64)))
+                } else {
+                    NonZeroU64::new(total.saturating_sub(binding.offset as u64))
+                };
+                resources.push((sb.vk_binding, gpu_buf, offset, size));
+                continue;
+            }
+        }
+        resources.push((sb.vk_binding, dummy.clone(), 0, None));
+    }
+    let entries: Vec<wgpu::BindGroupEntry> = resources
+        .iter()
+        .map(|(binding, buffer, offset, size)| wgpu::BindGroupEntry {
+            binding: *binding,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer,
+                offset: *offset,
+                size: *size,
+            }),
+        })
+        .collect();
     Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: buffer.as_entire_binding(),
-        }],
+        entries: &entries,
     }))
 }
 
@@ -1285,13 +1372,107 @@ fn create_pipeline(gpu: &Gpu, exe: &Executable, layouts: &LayoutRef, key: &Pipel
     }
 }
 
-/// Create a compute pipeline for the given workgroup dimensions.
-pub(crate) fn create_compute_pipeline(gpu: &Gpu, exe: &Executable) -> Option<wgpu::ComputePipeline> {
+/// Build (or fetch from cache) the compute bind-group/pipeline layout (set 0 uniforms,
+/// set 1 samplers placeholder, set 2 SSBOs).
+fn compute_layouts(gpu: &Gpu, exe: &mut Executable) -> LayoutRef {
+    const COMPUTE_SIG: u64 = 0xC040_0000_0000_0001;
+    if !exe.layouts.contains_key(&COMPUTE_SIG) {
+        let stage = wgpu::ShaderStages::COMPUTE;
+        let uniforms = uniform_entries(exe);
+        let dynamic = uniforms
+            .len()
+            .min(gpu.limits.max_dynamic_uniform_buffers_per_pipeline_layout as usize);
+        let uniform_layout_entries: Vec<wgpu::BindGroupLayoutEntry> = uniforms
+            .iter()
+            .enumerate()
+            .map(|(i, &(binding, size, _, _))| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: stage,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: i < dynamic,
+                    min_binding_size: NonZeroU64::new(size),
+                },
+                count: None,
+            })
+            .collect();
+        let make_layout = |entries: &[wgpu::BindGroupLayoutEntry]| {
+            (!entries.is_empty()).then(|| {
+                gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: None,
+                    entries,
+                })
+            })
+        };
+        let mut groups: Vec<Option<wgpu::BindGroupLayout>> = vec![make_layout(&uniform_layout_entries), None];
+        if !exe.linked.storage_blocks.is_empty() {
+            let storage_entries: Vec<wgpu::BindGroupLayoutEntry> = exe
+                .linked
+                .storage_blocks
+                .iter()
+                .map(|sb| wgpu::BindGroupLayoutEntry {
+                    binding: sb.vk_binding,
+                    visibility: stage,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: sb.readonly },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                })
+                .collect();
+            groups.push(make_layout(&storage_entries));
+        } else if exe.linked.atomics_mask != 0 {
+            groups.push(make_layout(&[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: stage,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: false },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }]));
+        }
+        while groups.last().is_some_and(Option::is_none) {
+            groups.pop();
+        }
+        let refs: Vec<Option<&wgpu::BindGroupLayout>> = groups.iter().map(Option::as_ref).collect();
+        let pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &refs,
+            immediate_size: 0,
+        });
+        exe.layouts.insert(
+            COMPUTE_SIG,
+            Layouts {
+                id: gpu.id(),
+                groups,
+                pipeline_layout,
+                dynamic,
+            },
+        );
+    }
+    let l = &exe.layouts[&COMPUTE_SIG];
+    LayoutRef {
+        id: l.id,
+        groups: l.groups.clone(),
+        pipeline_layout: l.pipeline_layout.clone(),
+        dynamic: l.dynamic,
+    }
+}
+
+/// Create a compute pipeline using the program's explicit descriptor-set layout.
+pub(crate) fn create_compute_pipeline(
+    gpu: &Gpu,
+    exe: &Executable,
+    layout: &wgpu::PipelineLayout,
+) -> Option<wgpu::ComputePipeline> {
     let cs = exe.cs.as_ref()?;
     let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
     let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: None,
-        layout: None,
+        layout: Some(layout),
         module: cs,
         entry_point: Some("main"),
         compilation_options: Default::default(),
@@ -1304,6 +1485,65 @@ pub(crate) fn create_compute_pipeline(gpu: &Gpu, exe: &Executable) -> Option<wgp
         }
         None => Some(pipeline),
     }
+}
+
+/// Executes `glDispatchCompute` or `glDispatchComputeIndirect` with bound uniforms and SSBOs.
+pub(crate) fn dispatch_compute(
+    c: &mut Context,
+    s: &mut Shared,
+    indirect: Option<(wgpu::Buffer, u64)>,
+    x: u32,
+    y: u32,
+    z: u32,
+) -> Result<(), u32> {
+    let program = c.state.program;
+    if program == 0 {
+        return Err(gl::INVALID_OPERATION);
+    }
+    let mut exe = match s.programs.get_mut(program) {
+        Some(ShaderProgramObject::Program(p)) => p.exe.take(),
+        _ => None,
+    }
+    .ok_or(gl::INVALID_OPERATION)?;
+
+    if exe.cs.is_none() {
+        if let Some(ShaderProgramObject::Program(p)) = s.programs.get_mut(program) {
+            p.exe = Some(exe);
+        }
+        return Err(gl::INVALID_OPERATION);
+    }
+
+    let gpu = c.gpu.clone();
+    let layouts = compute_layouts(&gpu, &mut exe);
+    let pipeline = match exe.compute_pipelines.get(&(0, 0, 0)) {
+        Some(cached) => cached.clone(),
+        None => {
+            let built = create_compute_pipeline(&gpu, &exe, &layouts.pipeline_layout);
+            exe.compute_pipelines.insert((0, 0, 0), built.clone());
+            built
+        }
+    };
+    let result = if let Some(pipeline) = pipeline {
+        let uniforms = prepare_uniforms(c, s, &mut exe, &layouts)?;
+        let mut bind_groups: Vec<(u32, wgpu::BindGroup)> = Vec::new();
+        if let Some(bg) = uniform_bind_group(c, &layouts, &uniforms) {
+            bind_groups.push((0, bg));
+        }
+        if let Some(bg) = atomics_bind_group(c, s, &exe, &layouts) {
+            bind_groups.push((2, bg));
+        }
+        match indirect {
+            Some((buf, offset)) => c.frame.dispatch_compute_indirect(&pipeline, &bind_groups, &buf, offset),
+            None => c.frame.dispatch_compute(&pipeline, &bind_groups, x, y, z),
+        }
+        Ok(())
+    } else {
+        Err(gl::INVALID_OPERATION)
+    };
+    if let Some(ShaderProgramObject::Program(p)) = s.programs.get_mut(program) {
+        p.exe = Some(exe);
+    }
+    result
 }
 
 // ---------------------------------------------------------------------------------------------

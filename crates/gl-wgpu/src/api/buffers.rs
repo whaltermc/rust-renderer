@@ -242,6 +242,9 @@ pub unsafe extern "C" fn glGetBufferSubData(target: u32, offset: isize, size: is
         let Some(buffer) = bound(c, s, target) else {
             return;
         };
+        if buffer.gpu_dirty {
+            buffer.sync_from_gpu(&mut c.frame);
+        }
         let range = usize::try_from(offset)
             .ok()
             .zip(usize::try_from(size).ok())

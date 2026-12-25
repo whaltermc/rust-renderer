@@ -734,3 +734,55 @@ fn ssbo_indexed_bindings_round_trip() {
     assert_no_error();
 }
 
+#[test]
+fn compute_ssbo_write_and_readback() {
+    context();
+    let cs = "#version 430 core
+layout(local_size_x = 4, local_size_y = 1, local_size_z = 1) in;
+layout(std430, binding = 0) buffer OutBuf {
+    uint data[];
+};
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    data[i] = data[i] * 10u + i;
+}
+";
+    let s = shader(gl::COMPUTE_SHADER, cs);
+    let prog = glCreateProgram();
+    glAttachShader(prog, s);
+    glLinkProgram(prog);
+    let mut linked = 0;
+    unsafe { glGetProgramiv(prog, gl::LINK_STATUS, &mut linked) };
+    assert_eq!(linked, 1, "SSBO compute program failed to link");
+
+    let mut ssbo = 0;
+    let initial = [1u32, 2, 3, 4];
+    unsafe {
+        glGenBuffers(1, &mut ssbo);
+        glBindBuffer(gl::SHADER_STORAGE_BUFFER, ssbo);
+        glBufferData(
+            gl::SHADER_STORAGE_BUFFER,
+            std::mem::size_of_val(&initial) as isize,
+            initial.as_ptr().cast(),
+            gl::STATIC_DRAW,
+        );
+    }
+    glBindBufferBase(gl::SHADER_STORAGE_BUFFER, 0, ssbo);
+
+    glUseProgram(prog);
+    glDispatchCompute(1, 1, 1);
+
+    let mut out = [0u32; 4];
+    unsafe {
+        glGetBufferSubData(
+            gl::SHADER_STORAGE_BUFFER,
+            0,
+            std::mem::size_of_val(&out) as isize,
+            out.as_mut_ptr().cast(),
+        );
+    }
+    assert_eq!(out, [10, 21, 32, 43], "compute shader SSBO output mismatch");
+    assert_no_error();
+}
+
+
